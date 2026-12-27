@@ -1,0 +1,5 @@
+Explanation: Mesa with fixes for this tablet's GPU, keep it over Debian's.
+Explanation: Once Debian has the fixes: delete this file, then apt full-upgrade.
+Package: src:mesa
+Pin: version /[+]t585/
+Pin-Priority: 1001
