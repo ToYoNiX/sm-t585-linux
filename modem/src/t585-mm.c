@@ -41,8 +41,10 @@ struct iface {
 	guint id;
 };
 
+#define NO_CALL	-1
+
 struct call {
-	int id;			/* the modem's, 0: not dialled or over */
+	int id;			/* the modem's, from 0; NO_CALL: not dialled or over */
 	int state;
 	gboolean in, dialled;
 	char *number;
@@ -89,6 +91,7 @@ static gboolean data_up;
 static struct {
 	GDBusMethodInvocation *invocation;
 	struct object *bearer;
+	GDBusMethodInvocation *cancel;	/* a Disconnect that came meanwhile */
 	guint timer;
 	gboolean sent;
 } connecting;
@@ -710,6 +713,181 @@ static GVariant *ip_config(gboolean six, const char *address, GPtrArray *dns, gu
 	return g_variant_dict_end(&d);
 }
 
+/*
+ * LTE keeps a modem only if it knows the APN when it registers, so the APN has to be there before
+ * anybody connects: the one that worked last with this SIM, or the one the provider list has for it.
+ */
+#define PROVIDERS	"/usr/share/mobile-broadband-provider-info/serviceproviders.xml"
+
+static char *apn_now;		/* what the modem has: APN and options */
+static gboolean apn_looked;
+static guint apn_waiting;
+
+static void connect_step(void);
+static void disconnect(GDBusMethodInvocation *inv);
+
+static void apn_set(gboolean ok, const char *answer, gpointer data)
+{
+	(void)answer, (void)data;
+	apn_waiting--;
+	if (!ok)
+		g_message("the modem refused the APN for its first connection");
+	connect_step();
+}
+
+static void apn_give(const char *options)
+{
+	char *line;
+
+	if (g_strcmp0(apn_now, options) == 0)
+		return;
+	g_free(apn_now);
+	apn_now = g_strdup(options);
+	apn_waiting++;
+	line = g_strconcat("data attach ", options, NULL);
+	ask(line, "data attach", apn_set, NULL);
+	g_free(line);
+}
+
+static void apn_save(void)
+{
+	char *file = g_build_filename(state_dir, "apn", NULL), *line = g_strdup_printf("%.6s %s\n", get(info, "imsi"), apn_now), *old = NULL;
+	GError *e = NULL;
+
+	g_file_get_contents(file, &old, NULL, NULL);
+	if (g_strcmp0(old, line) && !g_file_set_contents_full(file, line, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, &e)) {
+		g_message("cannot store the APN: %s", e->message);
+		g_error_free(e);
+	}
+	g_free(old);
+	g_free(line);
+	g_free(file);
+}
+
+static char *apn_options(const char *apn, guint type, guint auth, const char *user, const char *password)
+{
+	GString *o = g_string_new(apn);
+
+	g_string_append(o, type == 1 ? " ip=4" : type == 2 ? " ip=6" : " ip=46");
+	if (*user) {
+		char *u = hex((const guint8 *)user, strlen(user)), *s = hex((const guint8 *)password, strlen(password));
+
+		g_string_append_printf(o, " auth=%s user=%s", (auth & 2) && !(auth & 4) ? "pap" : "chap", u);
+		if (*s)
+			g_string_append_printf(o, " password=%s", s);
+		g_free(u);
+		g_free(s);
+	}
+	return g_string_free(o, FALSE);
+}
+
+struct provider {
+	const char *imsi;
+	gsize digits, best;	/* of the network code that fits: this provider's, the best so far */
+	gboolean internet;
+	char *apn, *user, *password, *found;
+	GString *text;
+};
+
+static void provider_start(GMarkupParseContext *c, const char *name, const char **keys, const char **values, gpointer data, GError **e)
+{
+	struct provider *p = data;
+	const char *a = "", *b = "";
+
+	(void)c, (void)e;
+	for (guint i = 0; keys[i]; i++) {
+		if (g_str_equal(keys[i], "mcc") || g_str_equal(keys[i], "value") || g_str_equal(keys[i], "type"))
+			a = values[i];
+		else if (g_str_equal(keys[i], "mnc"))
+			b = values[i];
+	}
+	g_string_truncate(p->text, 0);
+	if (g_str_equal(name, "gsm")) {
+		p->digits = 0;
+	} else if (g_str_equal(name, "network-id")) {
+		if (strlen(a) == 3 && g_str_has_prefix(p->imsi, a) && *b && g_str_has_prefix(p->imsi + 3, b))
+			p->digits = MAX(p->digits, 3 + strlen(b));
+	} else if (g_str_equal(name, "apn")) {
+		g_free(p->apn);
+		p->apn = g_strdup(a);
+		g_clear_pointer(&p->user, g_free);
+		g_clear_pointer(&p->password, g_free);
+		p->internet = FALSE;
+	} else if (g_str_equal(name, "usage")) {
+		p->internet |= g_str_equal(a, "internet");
+	}
+}
+
+static void provider_end(GMarkupParseContext *c, const char *name, gpointer data, GError **e)
+{
+	struct provider *p = data;
+
+	(void)c, (void)e;
+	if (g_str_equal(name, "username")) {
+		g_free(p->user);
+		p->user = g_strdup(g_strstrip(p->text->str));
+	} else if (g_str_equal(name, "password")) {
+		g_free(p->password);
+		p->password = g_strdup(g_strstrip(p->text->str));
+	} else if (g_str_equal(name, "apn") && p->internet && p->digits > p->best && apn_valid(p->apn)) {
+		p->best = p->digits;
+		g_free(p->found);
+		p->found = apn_options(p->apn, 0, 0, p->user ? p->user : "", p->password ? p->password : "");
+	}
+}
+
+static void provider_text(GMarkupParseContext *c, const char *text, gsize n, gpointer data, GError **e)
+{
+	(void)c, (void)e;
+	g_string_append_len(((struct provider *)data)->text, text, n);
+}
+
+static char *apn_listed(const char *imsi)
+{
+	static const GMarkupParser parser = { provider_start, provider_end, provider_text, NULL, NULL };
+	struct provider p = { .imsi = imsi, .text = g_string_new(NULL) };
+	GMarkupParseContext *c;
+	char *xml = NULL;
+	gsize n;
+
+	if (g_file_get_contents(PROVIDERS, &xml, &n, NULL)) {
+		c = g_markup_parse_context_new(&parser, 0, &p, NULL);
+		if (!g_markup_parse_context_parse(c, xml, n, NULL))
+			g_message("cannot read all of the provider list");
+		g_markup_parse_context_free(c);
+	}
+	g_free(xml);
+	g_free(p.apn);
+	g_free(p.user);
+	g_free(p.password);
+	g_string_free(p.text, TRUE);
+	return p.found;
+}
+
+static void apn_look(void)
+{
+	const char *imsi = get(info, "imsi");
+	char *file, *saved = NULL, *options = NULL;
+
+	if (apn_looked || apn_now || !is(info, "sim", "ready") || strlen(imsi) < 6)
+		return;
+	apn_looked = TRUE;
+	file = g_build_filename(state_dir, "apn", NULL);
+	if (g_file_get_contents(file, &saved, NULL, NULL) && !strncmp(saved, imsi, 6) && saved[6] == ' ' && saved[7])
+		options = g_strdup(g_strstrip(saved + 7));
+	if (!options || !*options || strpbrk(options, "\r\n")) {
+		g_free(options);
+		options = apn_listed(imsi);
+	}
+	if (options)
+		apn_give(options);
+	else
+		g_message("no APN is known for this SIM: LTE may not keep the tablet until one is set");
+	g_free(options);
+	g_free(saved);
+	g_free(file);
+}
+
 static void connected(gboolean ok, const char *answer, gpointer data)
 {
 	struct object *o = connecting.bearer;
@@ -721,10 +899,19 @@ static void connected(gboolean ok, const char *answer, gpointer data)
 	(void)data;
 	if (!connecting.invocation)
 		return;
+	if (connecting.cancel) {
+		GDBusMethodInvocation *inv = connecting.cancel;
+
+		connect_end("Cancelled", "disconnected meanwhile");
+		data_up = ok;
+		disconnect(inv);
+		return;
+	}
 	if (!ok) {
 		connect_end("Failed", "the network gave no data connection");
 		return;
 	}
+	apn_save();
 	w = g_strsplit(answer, " ", -1);
 	dns = g_ptr_array_new();
 	for (guint i = 3; w[0] && w[1] && w[2] && w[i] && w[i + 1]; i += 2) {
@@ -748,16 +935,6 @@ static void connected(gboolean ok, const char *answer, gpointer data)
 	connect_end(NULL, NULL);
 }
 
-static void attached(gboolean ok, const char *answer, gpointer data)
-{
-	(void)answer;
-	if (!ok)
-		g_message("the modem refused the APN for its first connection");
-	if (connecting.invocation)
-		ask(data, "data connect", connected, NULL);
-	g_free(data);
-}
-
 /* Goes on once the modem is registered */
 static void connect_step(void)
 {
@@ -765,10 +942,9 @@ static void connect_step(void)
 	const char *apn = NULL, *user = "", *password = "";
 	guint auth = 0, type = 0;
 	gboolean roaming = TRUE;
-	GString *options;
-	char *line;
+	char *options, *line;
 
-	if (!connecting.invocation || connecting.sent || !registered(registration("data")))
+	if (!connecting.invocation || connecting.sent || lock() != 1)
 		return;
 	p = connecting.bearer->bearer;
 	g_variant_lookup(p, "apn", "&s", &apn);
@@ -777,27 +953,23 @@ static void connect_step(void)
 	g_variant_lookup(p, "allowed-auth", "u", &auth);
 	g_variant_lookup(p, "ip-type", "u", &type);
 	g_variant_lookup(p, "allow-roaming", "b", &roaming);
+	options = apn_options(apn, type, auth, user, password);
+	apn_give(options);
+	if (!connecting.invocation || connecting.sent || apn_waiting || !registered(registration("data"))) {
+		g_free(options);
+		return;
+	}
 	if (!roaming && registration("data") == REG_ROAMING) {
+		g_free(options);
 		connect_end("Unauthorized", "roaming is not allowed");
 		return;
 	}
 	connecting.sent = TRUE;
-	options = g_string_new(apn);
-	g_string_append(options, type == 1 ? " ip=4" : type == 2 ? " ip=6" : " ip=46");
-	if (*user) {
-		char *u = hex((const guint8 *)user, strlen(user)), *s = hex((const guint8 *)password, strlen(password));
-
-		g_string_append_printf(options, " auth=%s user=%s", (auth & 2) && !(auth & 4) ? "pap" : "chap", u);
-		if (*s)
-			g_string_append_printf(options, " password=%s", s);
-		g_free(u);
-		g_free(s);
-	}
 	sync_modem();
-	line = g_strconcat("data attach ", options->str, NULL);
-	ask(line, "data attach", attached, g_strdup_printf("data connect %d %s", CID, options->str));
+	line = g_strdup_printf("data connect %d %s", CID, options);
+	ask(line, "data connect", connected, NULL);
 	g_free(line);
-	g_string_free(options, TRUE);
+	g_free(options);
 }
 
 static gboolean connect_late(gpointer data)
@@ -875,6 +1047,15 @@ static void disconnect(GDBusMethodInvocation *inv)
 {
 	char line[32];
 
+	if (connecting.invocation && connecting.sent) {
+		if (connecting.cancel)
+			fail(inv, "InProgress", "already disconnecting");
+		else
+			connecting.cancel = inv;	/* goes on when the modem has answered */
+		return;
+	}
+	if (connecting.invocation)
+		connect_end("Cancelled", "disconnected meanwhile");
 	if (!data_up) {
 		done(inv);
 		return;
@@ -918,7 +1099,7 @@ static gboolean call_expired(gpointer path)
 
 static void call_over(struct object *o, int reason)
 {
-	o->call->id = 0;
+	o->call->id = NO_CALL;
 	if (o->call->state == TERMINATED)
 		return;
 	call_state(o, TERMINATED, reason);
@@ -930,6 +1111,7 @@ static struct object *call_new(gboolean in, const char *number)
 	struct object *o = numbered("Call", &org_freedesktop_modem_manager1_call_interface);
 
 	o->call = g_new0(struct call, 1);
+	o->call->id = NO_CALL;
 	o->call->in = in;
 	o->call->number = g_strdup(number);
 	set(o, MM ".Call", "Direction", g_variant_new_int32(in ? 1 : 2));
@@ -968,11 +1150,11 @@ static void calls_now(const char *list)
 
 	for (char **c = w; *c && object(MODEM); c++) {
 		char **f = g_strsplit(*c, ":", 4);
-		int id = atoi(f[0] ? f[0] : ""), next = CALL_UNKNOWN;
+		int id = f[0] && g_ascii_isdigit(*f[0]) ? atoi(f[0]) : NO_CALL, next = CALL_UNKNOWN;
 		gboolean in;
 		struct object *o;
 
-		if (id <= 0 || g_strv_length(f) != 4) {
+		if (id == NO_CALL || g_strv_length(f) != 4) {
 			g_strfreev(f);
 			continue;
 		}
@@ -989,7 +1171,7 @@ static void calls_now(const char *list)
 		for (guint i = 0; !o && !in && i < calls->len; i++) {
 			struct object *d = calls->pdata[i];
 
-			if (d->call->dialled && !d->call->id && !d->call->in && d->call->state != TERMINATED)
+			if (d->call->dialled && d->call->id == NO_CALL && !d->call->in && d->call->state != TERMINATED)
 				o = d;
 		}
 		if (!o) {
@@ -1010,7 +1192,7 @@ static void calls_now(const char *list)
 	}
 	for (guint i = 0; i < calls->len; i++) {
 		struct object *o = calls->pdata[i];
-		gboolean there = !o->call->id;
+		gboolean there = o->call->id == NO_CALL;
 
 		for (guint k = 0; k < seen->len; k++)
 			there |= g_array_index(seen, int, k) == o->call->id;
@@ -1085,12 +1267,12 @@ static void call_method(struct object *o, const char *member, GVariant *args, GD
 			t->left = g_strdup(tones);
 			next_tone(TRUE, NULL, t);
 		}
-	} else if (!c->id && g_str_equal(member, "Hangup")) {
+	} else if (c->id == NO_CALL && g_str_equal(member, "Hangup")) {
 		if (c->dialled && c->state != TERMINATED)
 			ask("call hangup", NULL, NULL, NULL);	/* the modem has not listed it yet */
 		call_over(o, 4);
 		done(inv);
-	} else if (!c->id) {
+	} else if (c->id == NO_CALL) {
 		fail(inv, "WrongState", "the call is over or not started");
 	} else if (g_str_equal(member, "Accept")) {
 		gboolean other = FALSE;
@@ -1143,7 +1325,7 @@ static void voice_method(struct object *o, const char *member, GVariant *args, G
 			fail(inv, "NotFound", "no such call");
 			return;
 		}
-		if (c->call->id) {
+		if (c->call->id != NO_CALL) {
 			char line[32];
 
 			g_snprintf(line, sizeof(line), "call hangup %d", c->call->id);
@@ -1161,7 +1343,7 @@ static void voice_method(struct object *o, const char *member, GVariant *args, G
 			char line[32];
 
 			g_snprintf(line, sizeof(line), "call hangup %d", c->call->id);
-			if (c->call->id) {
+			if (c->call->id != NO_CALL) {
 				ask(line, NULL, NULL, NULL);
 			} else if (c->call->dialled && c->call->state != TERMINATED) {
 				ask("call hangup", NULL, NULL, NULL);
@@ -1980,6 +2162,7 @@ static void event(const char *e)
 		modem_new();
 	sync_modem();
 	connect_step();
+	apn_look();
 }
 
 static void read_next(void)
@@ -2060,6 +2243,8 @@ static void modem_gone(void)
 	}
 	if (connecting.invocation)
 		connect_end("Aborted", "the modem is gone");
+	g_clear_pointer(&apn_now, g_free);
+	apn_looked = FALSE;
 	bearer_down();
 	while (calls->len)
 		call_gone(calls->pdata[0]);
