@@ -27,10 +27,14 @@ The KDE image has not been tried on a tablet yet.
 | Touchscreen, touch keys, Home and volume buttons | works |
 | Screen, GPU, GNOME | works; Firefox needs the patched Mesa, see below |
 | Wi-Fi, Bluetooth | works |
+| Sleep and wake | works; an incoming call wakes the tablet |
 | Speakers, built-in microphone | works |
 | Front and rear camera, rear autofocus | works with the patched libcamera, see below; the colours are not calibrated |
+| Charging | works |
+| USB devices on an OTG adapter | works, tried with a mouse |
 | Battery charge limit | can be switched on, see below; not tested through a full charge yet |
-| LTE data, SMS, phone calls with sound, SIM PIN | included, not tested on the tablet yet, see below |
+| 4G data, SMS, phone calls with sound, ringtone | works with GNOME, see below |
+| SIM PIN | included, not tested |
 | GPS | included, not tested on Linux yet |
 | Headphones, headset microphone, headset calls | set up, not tested |
 | Hardware video decoding | the driver loads the open firmware; Firefox cannot use it yet |
@@ -39,7 +43,41 @@ There is no charging screen: the tablet starts Linux whenever it is powered on.
 
 ## Install
 
-You need TWRP on the tablet and `adb` and `zstd` on the PC.
+You need TWRP on the tablet and `adb` and `zstd` on the PC. `nix develop` provides `adb`, `zstd` and
+`heimdall`.
+
+### TWRP, from Linux with Heimdall
+
+Skip this if the tablet already has TWRP. Installing it trips Samsung's Knox warranty bit for good.
+Charge the tablet first.
+
+1. In Android, open Settings → About tablet → Software information and tap Build number seven times. Then
+   switch on **OEM unlock** in Settings → Developer options. Without it the tablet refuses to start with
+   "Custom binary blocked by FRP lock".
+2. Download `twrp-3.5.1_9-0-gtaxllte.img` from [TWRP's page for the `gtaxllte`](https://dl.twrp.me/gtaxllte/)
+   and check it:
+
+   ```sh
+   echo "5628a9270427811825cc3c67052a061e521d0e1bf176ea056dfce0c662b8dc0c  twrp-3.5.1_9-0-gtaxllte.img" | sha256sum -c
+   ```
+
+3. Switch the tablet off. Hold **Home + Power + Volume Down** until a warning appears, press **Volume Up**
+   to accept it, and connect the USB cable.
+4. Write TWRP to the recovery partition:
+
+   ```sh
+   heimdall detect
+   heimdall flash --RECOVERY twrp-3.5.1_9-0-gtaxllte.img --no-reboot
+   ```
+
+   If Heimdall may not open the device, run it as root: `sudo "$(command -v heimdall)" ...`.
+5. `--no-reboot` matters: if Android starts now, it puts Samsung's recovery back. Unplug the cable and
+   hold **Home + Power + Volume Down** until the screen goes black. Straight away, switch to
+   **Home + Power + Volume Up** and hold until TWRP appears. If Android starts instead, repeat from step 3.
+
+Home + Power + Volume Up with the tablet switched off starts TWRP from then on.
+
+### Debian
 
 1. Back up the tablet first, above all the `EFS` partition. It holds the IMEI and cannot be recreated.
 2. Start TWRP and connect USB. Check that the partitions are the expected ones:
@@ -118,6 +156,9 @@ mmcli -m any                      # state, signal, operator
 sudo nmcli connection add type gsm ifname '*' con-name mobile apn YOUR-APN
 ```
 
+- A 4G network lets a SIM in only with the right APN. The tablet looks it up in Debian's list of carriers
+  and remembers the one that last connected. If the SIM does not get onto the network, set up a mobile
+  data connection with your carrier's APN.
 - Calls are heard on the output chosen in the desktop's sound menu, speaker or headphones, also when
   it is changed during a call. The speaker button in the call window does nothing. Bluetooth headsets
   do not work for these calls.
@@ -145,6 +186,17 @@ downloaded for it.
 
 In GNOME, Home opens the app grid and the recent apps key shows the open windows. The back key sends
 the normal Back key, which only some programs use.
+
+### USB
+
+The tablet does not sleep while it is connected to a PC, so the connection stays up. To let it sleep, as
+root, until the next reboot:
+
+```sh
+echo disabled > /sys/bus/i2c/devices/3-0025/power/wakeup
+```
+
+With an OTG adapter it powers USB devices from its own battery.
 
 ### Battery charge limit
 
@@ -210,11 +262,16 @@ a release.
 - Shigeaki Asai: two video codec fixes, for playing on
   [after a seek](https://github.com/torvalds/linux/commit/04bb10329fe3a581f26d84d33ed4a3c0e2c26584) and
   [after the end of a stream](https://github.com/torvalds/linux/commit/360180e85929a1b1c4ea281243d8cad243b4d5de).
+- Markuss Broks: the 2022 driver that the SM5703
+  [power chip's driver](https://github.com/alessandro-fontana/linux-exynos7870/commit/f2499d78cd478c0cc037568d2293373853426bd7)
+  is based on.
 - Matt Sullivan: the charger's
   [input current regulation](https://github.com/alessandro-fontana/linux-exynos7870/commit/a5c6093d9402dd88f96b2bd559be97a9e3fb7ce1).
 - Isaac J. Manjarres: Android's shared memory calls [on memfd](https://github.com/alessandro-fontana/linux-exynos7870/commit/59efe43a4fe67727513472e57c1af4f591b6ddd2)
   and [on shmem files](https://github.com/alessandro-fontana/linux-exynos7870/commit/9a3e1902e03f5446023563e42d0d8f686144ed11).
-- Lee Jones: [USB state events](https://github.com/alessandro-fontana/linux-exynos7870/commit/c3bb82fd1fe2c2a113dbd971d701bdba59e38a70) for Android.
+- Lee Jones, Neill Kapron and Elson Roy Serrao: [USB state events](https://github.com/alessandro-fontana/linux-exynos7870/commit/c3bb82fd1fe2c2a113dbd971d701bdba59e38a70) for Android.
+- [TWRP](https://twrp.me/samsung/samsunggalaxytaba101lte2016.html) for this tablet, maintained by srgrusso,
+  and [Heimdall](https://git.sr.ht/~grimler/Heimdall) are used to install; neither is included here.
 - Mesa patches: Alessandro Fontana, Davide Palma (ElDavo) and shai8tei, from
   [gtaxlwifi-lineageos](https://github.com/alessandro-fontana/gtaxlwifi-lineageos).
 - libcamera autofocus patches: Milan Zamazal, from the
