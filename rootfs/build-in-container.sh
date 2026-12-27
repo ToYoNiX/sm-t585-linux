@@ -46,7 +46,8 @@ if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
 fi
 tar -C "$root" --xattrs --xattrs-include='*' --numeric-owner --exclude='./dev/*' -xpf "$base"
 
-for o in overlay "overlay-$kind"; do
+for o in overlay "overlay-$kind" "overlay-$VARIANT"; do
+    [ -d "/repo/rootfs/$o" ] || continue
     tar -C "/repo/rootfs/$o" --owner=0 --group=0 --mode=u=rwX,go=rX -c . | tar -C "$root" -xp --no-overwrite-dir
 done
 for p in mesa libcamera; do
@@ -58,8 +59,9 @@ grep -v '^#' /repo/rootfs/files.conf | while read -r sum url path; do
     install -D -m 644 "/cache/$sum" "$root$path"
 done
 for p in "${patched[@]}"; do
-    grep -qxF "$(grep -m1 '^Version:' "/debs/$p/Packages")" "$root/var/lib/dpkg/status" ||
-        { echo "$VARIANT: the patched $p is not installed" >&2; exit 1; }
+    grep '^Version:' "/debs/$p/Packages" | sort -u | while read -r v; do
+        grep -qxF "$v" "$root/var/lib/dpkg/status" || { echo "$VARIANT: $p $v is not installed" >&2; exit 1; }
+    done
 done
 chmod 600 "$root"/etc/NetworkManager/system-connections/*
 mkdir -p "$root/usr/lib/modules"
@@ -75,6 +77,9 @@ chroot "$root" systemctl enable NetworkManager systemd-resolved systemd-timesync
 echo LANG=en_US.UTF-8 > "$root/etc/locale.conf"
 ln -sf /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 
+if [ "$VARIANT" = gnome ]; then
+    chroot "$root" /usr/lib/aarch64-linux-gnu/glib-2.0/glib-compile-schemas --strict /usr/share/glib-2.0/schemas
+fi
 if [ "$VARIANT" != console ] && [ ! -L "$root/etc/systemd/system/display-manager.service" ]; then
     echo "$VARIANT: no login screen enabled" >&2
     exit 1

@@ -1,0 +1,4 @@
+# Home opens the app grid and the recent apps button shows the open windows.
+[org.gnome.shell.keybindings]
+toggle-application-view=['<Super>a', 'XF86HomePage']
+toggle-overview=['XF86MenuKB']
