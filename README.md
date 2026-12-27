@@ -205,6 +205,16 @@ a release.
   [loader](https://github.com/alessandro-fontana/android_external_gtaxl-loader) and the boot image tool.
 - [Davide Palma (ElDavo)](https://github.com/ElDavoo/linux-exynos7870): the SM-T585, modem and GNSS
   work in `patches/02-gtaxllte-eldavoo`.
+- Martin Štrobl: the [kernel's modem driver](https://github.com/ElDavoo/linux-exynos7870/commit/1dff64c9a870aea2eb36c40311399123b9d8fa60),
+  with its mailbox, clock and device tree.
+- Shigeaki Asai: two video codec fixes, for playing on
+  [after a seek](https://github.com/torvalds/linux/commit/04bb10329fe3a581f26d84d33ed4a3c0e2c26584) and
+  [after the end of a stream](https://github.com/torvalds/linux/commit/360180e85929a1b1c4ea281243d8cad243b4d5de).
+- Matt Sullivan: the charger's
+  [input current regulation](https://github.com/alessandro-fontana/linux-exynos7870/commit/a5c6093d9402dd88f96b2bd559be97a9e3fb7ce1).
+- Isaac J. Manjarres: Android's shared memory calls [on memfd](https://github.com/alessandro-fontana/linux-exynos7870/commit/59efe43a4fe67727513472e57c1af4f591b6ddd2)
+  and [on shmem files](https://github.com/alessandro-fontana/linux-exynos7870/commit/9a3e1902e03f5446023563e42d0d8f686144ed11).
+- Lee Jones: [USB state events](https://github.com/alessandro-fontana/linux-exynos7870/commit/c3bb82fd1fe2c2a113dbd971d701bdba59e38a70) for Android.
 - Mesa patches: Alessandro Fontana, Davide Palma (ElDavo) and shai8tei, from
   [gtaxlwifi-lineageos](https://github.com/alessandro-fontana/gtaxlwifi-lineageos).
 - libcamera autofocus patches: Milan Zamazal, from the
@@ -223,7 +233,6 @@ a release.
   uses [RTKLIB](https://github.com/rtklibexplorer/RTKLIB) by T. Takasu and others.
 - [s21-modem](https://github.com/PhialsBasement/s21-modem) by PhialsBasement showed how to put such a modem
   on the desktop in place of ModemManager. `t585-mm` follows that idea; none of its code is used.
-- Martin Štrobl, Shigeaki Asai, Isaac J. Manjarres, Matt Sullivan and Lee Jones: patches in those series.
 
 Each patch names its author and its original commit.
 
