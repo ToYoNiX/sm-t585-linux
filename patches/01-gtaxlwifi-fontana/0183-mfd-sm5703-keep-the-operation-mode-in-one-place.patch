@@ -1,0 +1,356 @@
+From 6f0d99951dec3f3f4325a2282402212bf5378f8c Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Sun, 27 Dec 2026 12:43:52 +0100
+Subject: [PATCH] mfd: sm5703: keep the operation mode in one place
+
+The charger and the flash LED both write the operation mode field, and
+the LED driver saves it and puts it back. USB OTG needs the same field
+and the same boost converter. If the OTG cable was removed while the
+torch was on, the saved mode would put 5 V back on an empty port.
+
+Let the PMIC driver keep what the charger, OTG and the LED want, and
+derive the mode and the boost voltage from the three together, with the
+combinations of the vendor driver.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/leds/flash/leds-sm5703.c      |  51 ++---------
+ drivers/mfd/sm5703.c                  | 126 +++++++++++++++++++++++++-
+ drivers/power/supply/sm5703-charger.c |   8 +-
+ include/linux/mfd/sm5703.h            |  27 ++++++
+ 4 files changed, 159 insertions(+), 53 deletions(-)
+
+diff --git a/drivers/leds/flash/leds-sm5703.c b/drivers/leds/flash/leds-sm5703.c
+index 0d6dbdd3f9f02..37542f9fefafc 100644
+--- a/drivers/leds/flash/leds-sm5703.c
++++ b/drivers/leds/flash/leds-sm5703.c
+@@ -9,8 +9,7 @@
+  *
+  * The LED needs the boost: in flash mode always, in movie mode unless VBUS
+  * is present, as the vendor driver does. The operation mode of the chip is
+- * shared with the charger, so it is saved when the LED turns on and put
+- * back when it turns off.
++ * shared with the charger and USB OTG, so the PMIC driver sets it.
+  *
+  * SPDX-FileCopyrightText: The LineageOS Project
+  */
+@@ -45,10 +44,6 @@
+ #define SM5703_IFLED_MASK		GENMASK(4, 0)
+ #define SM5703_IMLED_MASK		GENMASK(4, 0)
+ 
+-/* FLEDCNTL6: boost output voltage */
+-#define SM5703_BSTOUT_MASK		GENMASK(3, 0)
+-#define SM5703_BSTOUT_4P5V		0x05
+-
+ #define SM5703_TORCH_MIN_UA		10000
+ #define SM5703_TORCH_STEP_UA		10000
+ #define SM5703_TORCH_MAX_UA		320000
+@@ -70,7 +65,6 @@ struct sm5703_flash {
+ 	u32 flash_code;
+ 	u32 flash_timeout_us;
+ 	unsigned int fleden;
+-	unsigned int saved_mode;
+ };
+ 
+ static struct sm5703_flash *to_sm5703_flash(struct led_classdev_flash *fled)
+@@ -89,20 +83,10 @@ static u32 sm5703_flash_code(u32 ua)
+ 	return (((ma - 700) / 50) + 0x0f) & SM5703_IFLED_MASK;
+ }
+ 
+-static bool sm5703_vbus_present(struct sm5703_flash *flash)
+-{
+-	unsigned int status;
+-
+-	if (regmap_read(flash->regmap, SM5703_REG_STATUS5, &status))
+-		return false;
+-
+-	return status & SM5703_STATUS5_VBUSOK;
+-}
+-
+-/* Switch the LED to @fleden, taking or giving back the operation mode. */
++/* Switch the LED to @fleden, with the operation mode it needs. */
+ static int sm5703_flash_set_mode(struct sm5703_flash *flash, unsigned int fleden)
+ {
+-	unsigned int mode;
++	struct device *pmic = flash->dev->parent;
+ 	int ret;
+ 
+ 	if (fleden == flash->fleden)
+@@ -111,36 +95,15 @@ static int sm5703_flash_set_mode(struct sm5703_flash *flash, unsigned int fleden
+ 	if (fleden == SM5703_FLEDEN_OFF) {
+ 		ret = regmap_update_bits(flash->regmap, SM5703_REG_FLEDCNTL1,
+ 					 SM5703_FLEDEN_MASK, SM5703_FLEDEN_OFF);
+-		if (ret)
+-			return ret;
+-
+-		ret = regmap_update_bits(flash->regmap, SM5703_REG_CNTL,
+-					 SM5703_CNTL_OPERATION_MODE_MASK,
+-					 flash->saved_mode);
++		if (!ret)
++			ret = sm5703_set_led_mode(pmic, SM5703_LED_OFF);
+ 		if (!ret)
+ 			flash->fleden = fleden;
+ 		return ret;
+ 	}
+ 
+-	if (flash->fleden == SM5703_FLEDEN_OFF) {
+-		ret = regmap_read(flash->regmap, SM5703_REG_CNTL, &mode);
+-		if (ret)
+-			return ret;
+-		flash->saved_mode = mode & SM5703_CNTL_OPERATION_MODE_MASK;
+-	}
+-
+-	ret = regmap_update_bits(flash->regmap, SM5703_REG_FLEDCNTL6,
+-				 SM5703_BSTOUT_MASK, SM5703_BSTOUT_4P5V);
+-	if (ret)
+-		return ret;
+-
+-	if (fleden == SM5703_FLEDEN_MOVIE && sm5703_vbus_present(flash))
+-		mode = SM5703_CNTL_OPERATION_MODE_CHARGING_ON;
+-	else
+-		mode = SM5703_CNTL_OPERATION_MODE_FLASH_BOOST;
+-
+-	ret = regmap_update_bits(flash->regmap, SM5703_REG_CNTL,
+-				 SM5703_CNTL_OPERATION_MODE_MASK, mode);
++	ret = sm5703_set_led_mode(pmic, fleden == SM5703_FLEDEN_FLASH ?
++				  SM5703_LED_FLASH : SM5703_LED_TORCH);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/mfd/sm5703.c b/drivers/mfd/sm5703.c
+index 041a376c438f4..c0cb75022b42f 100644
+--- a/drivers/mfd/sm5703.c
++++ b/drivers/mfd/sm5703.c
+@@ -21,18 +21,124 @@
+ #include <linux/mfd/sm5703.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/regmap.h>
+ 
++/*
++ * The charger, USB OTG and the flash LED share one operation mode field and
++ * one boost converter. What each of them wants is kept here, and the mode
++ * and the boost voltage follow from the three together.
++ */
++struct sm5703 {
++	struct regmap *regmap;
++	struct mutex lock;	/* the fields below and the mode registers */
++	enum sm5703_led_mode led;
++	bool charging;
++	bool otg;
++};
++
++/* Call with sm5703->lock held. The combinations are the vendor driver's. */
++static int sm5703_update_mode(struct sm5703 *sm5703)
++{
++	unsigned int bstout = SM5703_FLEDCNTL6_BSTOUT_4P5V;
++	unsigned int mode, status5;
++	int ret;
++
++	if (sm5703->otg)
++		bstout = sm5703->led == SM5703_LED_OFF ?
++			 SM5703_FLEDCNTL6_BSTOUT_5P0V :
++			 SM5703_FLEDCNTL6_BSTOUT_5P1V;
++
++	if (sm5703->led == SM5703_LED_FLASH) {
++		mode = SM5703_CNTL_OPERATION_MODE_FLASH_BOOST;
++	} else if (sm5703->otg) {
++		mode = SM5703_CNTL_OPERATION_MODE_USB_OTG;
++	} else if (sm5703->led == SM5703_LED_TORCH) {
++		/* The torch runs from VBUS when there is one. */
++		ret = regmap_read(sm5703->regmap, SM5703_REG_STATUS5, &status5);
++		if (ret)
++			return ret;
++
++		mode = status5 & SM5703_STATUS5_VBUSOK ?
++		       SM5703_CNTL_OPERATION_MODE_CHARGING_ON :
++		       SM5703_CNTL_OPERATION_MODE_FLASH_BOOST;
++	} else {
++		mode = sm5703->charging ?
++		       SM5703_CNTL_OPERATION_MODE_CHARGING_ON :
++		       SM5703_CNTL_OPERATION_MODE_CHARGING_OFF;
++	}
++
++	ret = regmap_update_bits(sm5703->regmap, SM5703_REG_FLEDCNTL6,
++				 SM5703_FLEDCNTL6_BSTOUT, bstout);
++	if (ret)
++		return ret;
++
++	return regmap_update_bits(sm5703->regmap, SM5703_REG_CNTL,
++				  SM5703_CNTL_OPERATION_MODE_MASK, mode);
++}
++
++int sm5703_set_charging(struct device *dev, bool on)
++{
++	struct sm5703 *sm5703 = dev_get_drvdata(dev);
++
++	guard(mutex)(&sm5703->lock);
++	sm5703->charging = on;
++
++	return sm5703_update_mode(sm5703);
++}
++EXPORT_SYMBOL_GPL(sm5703_set_charging);
++
++/* Feed VBUS from the battery, up to 1.2 A as the vendor driver allows. */
++int sm5703_set_otg(struct device *dev, bool on)
++{
++	struct sm5703 *sm5703 = dev_get_drvdata(dev);
++	int ret;
++
++	guard(mutex)(&sm5703->lock);
++
++	if (on) {
++		ret = regmap_update_bits(sm5703->regmap,
++					 SM5703_REG_OTGCURRENTCNTL,
++					 SM5703_OTGCURRENTCNTL_OTGCURRENT,
++					 SM5703_OTGCURRENTCNTL_1200MA);
++		if (ret)
++			return ret;
++
++		ret = regmap_clear_bits(sm5703->regmap, SM5703_REG_Q3LIMITCNTL,
++					SM5703_Q3LIMITCNTL_BST_IQ3LIMIT);
++		if (ret)
++			return ret;
++	}
++
++	sm5703->otg = on;
++
++	return sm5703_update_mode(sm5703);
++}
++EXPORT_SYMBOL_GPL(sm5703_set_otg);
++
++int sm5703_set_led_mode(struct device *dev, enum sm5703_led_mode led)
++{
++	struct sm5703 *sm5703 = dev_get_drvdata(dev);
++
++	guard(mutex)(&sm5703->lock);
++	sm5703->led = led;
++
++	return sm5703_update_mode(sm5703);
++}
++EXPORT_SYMBOL_GPL(sm5703_set_led_mode);
++
+ /*
+  * The charger watches the interrupts that tell it charging has started
+- * or finished.  mfd_add_devices() turns these into real interrupt
+- * numbers against the regmap-irq domain passed to it, so the values
+- * here are indices into sm5703_irqs below, not virqs.
++ * or finished, or that the OTG supply has failed.  mfd_add_devices()
++ * turns these into real interrupt numbers against the regmap-irq domain
++ * passed to it, so the values here are indices into sm5703_irqs below,
++ * not virqs.
+  */
+ static const struct resource sm5703_charger_resources[] = {
+ 	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_CHGON, "CHGON"),
+ 	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_TOPOFF, "TOPOFF"),
+ 	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_DONE, "DONE"),
++	DEFINE_RES_IRQ_NAMED(SM5703_IRQ_OTGFAIL, "OTGFAIL"),
+ };
+ 
+ static const struct mfd_cell sm5703_cells[] = {
+@@ -92,6 +198,7 @@ static int sm5703_i2c_probe(struct i2c_client *i2c)
+ 	struct device *dev = &i2c->dev;
+ 	struct regmap_irq_chip_data *irq_data;
+ 	struct gpio_desc *reset_gpio;
++	struct sm5703 *sm5703;
+ 	struct regmap *regmap;
+ 	unsigned int dev_id;
+ 	int ret;
+@@ -101,6 +208,19 @@ static int sm5703_i2c_probe(struct i2c_client *i2c)
+ 		return dev_err_probe(dev, PTR_ERR(regmap),
+ 				     "Failed to allocate the register map\n");
+ 
++	sm5703 = devm_kzalloc(dev, sizeof(*sm5703), GFP_KERNEL);
++	if (!sm5703)
++		return -ENOMEM;
++
++	ret = devm_mutex_init(dev, &sm5703->lock);
++	if (ret)
++		return ret;
++
++	/* The charger is on out of reset, and stays so without its driver. */
++	sm5703->regmap = regmap;
++	sm5703->charging = true;
++	i2c_set_clientdata(i2c, sm5703);
++
+ 	/*
+ 	 * The reset line is wired to the chip's MRSTB pin.  Deasserting it
+ 	 * is all that is needed here: the chip keeps its configuration
+diff --git a/drivers/power/supply/sm5703-charger.c b/drivers/power/supply/sm5703-charger.c
+index 69dff022552b2..dd11db14c0521 100644
+--- a/drivers/power/supply/sm5703-charger.c
++++ b/drivers/power/supply/sm5703-charger.c
+@@ -231,9 +231,7 @@ static int sm5703_charger_enable(struct sm5703_charger *chg, bool enable)
+ 	int ret;
+ 
+ 	if (enable) {
+-		ret = regmap_update_bits(chg->regmap, SM5703_REG_CNTL,
+-					 SM5703_CNTL_OPERATION_MODE_MASK,
+-					 SM5703_CNTL_OPERATION_MODE_CHARGING_ON);
++		ret = sm5703_set_charging(chg->dev->parent, true);
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -242,9 +240,7 @@ static int sm5703_charger_enable(struct sm5703_charger *chg, bool enable)
+ 	gpiod_set_value_cansleep(chg->enable_gpio, enable);
+ 
+ 	if (!enable)
+-		return regmap_update_bits(chg->regmap, SM5703_REG_CNTL,
+-					  SM5703_CNTL_OPERATION_MODE_MASK,
+-					  SM5703_CNTL_OPERATION_MODE_CHARGING_OFF);
++		return sm5703_set_charging(chg->dev->parent, false);
+ 
+ 	return 0;
+ }
+diff --git a/include/linux/mfd/sm5703.h b/include/linux/mfd/sm5703.h
+index d27a60515843f..2e7bf98772656 100644
+--- a/include/linux/mfd/sm5703.h
++++ b/include/linux/mfd/sm5703.h
+@@ -11,6 +11,9 @@
+ #define __MFD_SM5703_H__
+ 
+ #include <linux/bits.h>
++#include <linux/types.h>
++
++struct device;
+ 
+ /* Interrupt status, cleared on read */
+ #define SM5703_REG_INT1			0x00
+@@ -84,6 +87,19 @@
+ #define SM5703_CHGCNTL6_FREQSEL			GENMASK(3, 2)
+ #define SM5703_CHGCNTL6_FREQSEL_1P5MHZ		0x2
+ 
++/* SM5703_REG_FLEDCNTL6: boost output voltage */
++#define SM5703_FLEDCNTL6_BSTOUT			GENMASK(3, 0)
++#define SM5703_FLEDCNTL6_BSTOUT_4P5V		0x05
++#define SM5703_FLEDCNTL6_BSTOUT_5P0V		0x0a
++#define SM5703_FLEDCNTL6_BSTOUT_5P1V		0x0b
++
++/* SM5703_REG_OTGCURRENTCNTL */
++#define SM5703_OTGCURRENTCNTL_OTGCURRENT	GENMASK(1, 0)
++#define SM5703_OTGCURRENTCNTL_1200MA		0x3
++
++/* SM5703_REG_Q3LIMITCNTL */
++#define SM5703_Q3LIMITCNTL_BST_IQ3LIMIT		BIT(7)
++
+ /* SM5703_REG_STATUS1 */
+ #define SM5703_STATUS1_AICL			BIT(0)
+ #define SM5703_STATUS1_BATOVP			BIT(1)
+@@ -135,4 +151,15 @@ enum sm5703_irq {
+ 	SM5703_IRQ_ABSTMRON,
+ };
+ 
++enum sm5703_led_mode {
++	SM5703_LED_OFF,
++	SM5703_LED_TORCH,
++	SM5703_LED_FLASH,
++};
++
++/* @dev is the PMIC, the parent of the caller */
++int sm5703_set_charging(struct device *dev, bool on);
++int sm5703_set_otg(struct device *dev, bool on);
++int sm5703_set_led_mode(struct device *dev, enum sm5703_led_mode led);
++
+ #endif /* __MFD_SM5703_H__ */

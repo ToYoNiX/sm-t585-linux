@@ -1,0 +1,34 @@
+From 3737a451b0867574ffe9d1e288f4f756c764cb5d Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Wed, 23 Dec 2026 14:10:54 +0100
+Subject: [PATCH] mmc: dw_mmc-exynos: keep the tuned sample phase in SDR104 and
+ SDR50
+
+set_ios() programs the sample phase of the device tree for these modes.
+During the card initialization the tuning follows and replaces it, but on
+the resume of a card that kept its power, as a Wi-Fi card with WoWLAN,
+set_ios() runs alone and the tuned phase is lost.
+
+Use the tuned phase once the card is initialized, as HS200 does.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/mmc/host/dw_mmc-exynos.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/mmc/host/dw_mmc-exynos.c b/drivers/mmc/host/dw_mmc-exynos.c
+index db1282bb42f0f..f80aedc95b903 100644
+--- a/drivers/mmc/host/dw_mmc-exynos.c
++++ b/drivers/mmc/host/dw_mmc-exynos.c
+@@ -425,6 +425,10 @@ static void dw_mci_exynos_set_ios(struct dw_mci *host, struct mmc_ios *ios)
+ 	case MMC_TIMING_UHS_SDR50:
+ 		clksel = (priv->sdr_timing & 0xfff8ffff) |
+ 			(priv->ciu_div << 16);
++		/* A card kept powered in suspend is not tuned again on resume */
++		if (host->mmc->card)
++			clksel = SDMMC_CLKSEL_UP_SAMPLE(clksel,
++							priv->tuned_sample);
+ 		break;
+ 	case MMC_TIMING_UHS_DDR50:
+ 		clksel = (priv->ddr_timing & 0xfff8ffff) |

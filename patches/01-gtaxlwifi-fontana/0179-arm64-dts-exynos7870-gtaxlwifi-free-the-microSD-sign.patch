@@ -1,0 +1,51 @@
+From 951a8b3724766a3b412b8cff1cfffa7629cf71fb Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Wed, 23 Dec 2026 16:55:06 +0100
+Subject: [PATCH] arm64: dts: exynos7870-gtaxlwifi: free the microSD signalling
+ rail
+
+The rail was named "vqmmc", as in the vendor kernel. The Wi-Fi host has no
+vqmmc-supply, so the regulator core looked "vqmmc" up by name, found the
+microSD rail and kept it at 2.7-2.8 V. The switch to 1.8 V then failed for
+both hosts and the cards stayed in high-speed mode, at 50 MHz.
+
+With the rail free, the microSD would start to use the UHS modes, which no
+card has exercised on this board. Drop them: it keeps the speed it always
+had.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
+index 56538959bd453..1f002b8230e57 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
+@@ -792,10 +792,12 @@
+ 
+ 			/*
+ 			 * microSD vqmmc: the 1.8-2.8 V range is needed for UHS
+-			 * signalling.
++			 * signalling. Do not name it "vqmmc": the regulator core
++			 * also looks supplies up by name, and would give it to
++			 * the Wi-Fi host, which holds it at 2.8 V.
+ 			 */
+ 			vdd_ldo2: ldo2 {
+-				regulator-name = "vqmmc";
++				regulator-name = "vdd_ldo2";
+ 				regulator-min-microvolt = <1800000>;
+ 				regulator-max-microvolt = <2800000>;
+ 				regulator-ramp-delay = <12000>;
+@@ -1048,9 +1050,8 @@
+ 	samsung,dw-mshc-ciu-div = <3>;
+ 	samsung,dw-mshc-sdr-timing = <0 3>;
+ 	samsung,dw-mshc-ddr-timing = <1 2>;
++	/* No UHS mode: never tried with a card that has them */
+ 	cap-sd-highspeed;
+-	sd-uhs-sdr50;
+-	sd-uhs-sdr104;
+ 	cd-gpios = <&gpa0 1 GPIO_ACTIVE_LOW>;
+ 	disable-wp;
+ 
