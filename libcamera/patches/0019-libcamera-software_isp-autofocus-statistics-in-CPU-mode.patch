@@ -1,0 +1,256 @@
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Sun, 27 Dec 2026 21:00:00 +0200
+Subject: [PATCH] libcamera: software_isp: Autofocus statistics in CPU mode
+
+The lines that the sharpness is calculated from were only set up when a
+whole frame is processed at once, as in GPU mode. The CPU debayer passes
+single lines from several threads, and crashed on them.
+
+Give every thread its own lines, and leave out the first ones of each
+thread, which have no complete lines before them.
+---
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <stdint.h>
+ #include <vector>
+ 
+@@ -78,7 +79,20 @@
+ 	Signal<uint32_t, uint32_t> statsReady;
+ 
+ private:
+-	using statsProcessFn = void (SwStatsCpu::*)(const uint8_t *src[], SwIspStats &stats);
++	static constexpr unsigned int kAfCacheSize = 4;
++
++	/*
++	 * Statistics of one processing thread, with the last lines it has seen.
++	 * The threads work on separate parts of the image, so they can't share
++	 * the lines.
++	 */
++	struct LineStats : public SwIspStats {
++		std::vector<int> afCache;
++		std::array<int *, kAfCacheSize> afLines;
++		unsigned int afLinesSeen;
++	};
++
++	using statsProcessFn = void (SwStatsCpu::*)(const uint8_t *src[], LineStats &stats);
+ 	using processFrameFn = void (SwStatsCpu::*)(MappedFrameBuffer &in);
+ 
+ 	/*
+@@ -91,17 +105,17 @@
+ 
+ 	int setupStandardBayerOrder(BayerFormat::Order order);
+ 	/* Bayer 8 bpp unpacked */
+-	void statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR8Line0(const uint8_t *src[], LineStats &stats);
+ 	/* Bayer 10 bpp unpacked */
+-	void statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR10Line0(const uint8_t *src[], LineStats &stats);
+ 	/* Bayer 12 bpp unpacked */
+-	void statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR12Line0(const uint8_t *src[], LineStats &stats);
+ 	/* Bayer 10 bpp packed */
+-	void statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats);
+-	void statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR10PLine0(const uint8_t *src[], LineStats &stats);
++	void statsGBRG10PLine0(const uint8_t *src[], LineStats &stats);
+ 	/* Bayer 12 bpp packed */
+-	void statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats);
+-	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR12PLine0(const uint8_t *src[], LineStats &stats);
++	void statsGBRG12PLine0(const uint8_t *src[], LineStats &stats);
+ 
+ 	void processBayerFrame2(MappedFrameBuffer &in);
+ 
+@@ -122,12 +136,9 @@
+ 	unsigned int stride_;
+ 	unsigned int sumShift_;
+ 
+-	std::vector<SwIspStats> stats_;
++	std::vector<LineStats> stats_;
+ 	SharedMemObject<SwIspStats> sharedStats_;
+ 	Benchmark bench_;
+-
+-	static constexpr unsigned int kAfCacheSize = 4;
+-	int *afCacheLines_[kAfCacheSize];
+ };
+ 
+ } /* namespace libcamera */
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
++#include <algorithm>
+ #include <vector>
+ 
+ #include <libcamera/base/log.h>
+@@ -181,15 +182,21 @@
+ static constexpr unsigned int kGreenYMul = 150; /* 0.587 * 256 */
+ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 
+-#define SWSTATS_START_LINE_STATS(pixel_t) \
+-	pixel_t r, g, g2, b;              \
+-	uint64_t yVal, var;               \
+-	unsigned int n = 0;               \
+-                                          \
+-	uint64_t sumR = 0;                \
+-	uint64_t sumG = 0;                \
+-	uint64_t sumB = 0;                \
+-	uint64_t nSamples = 0;
++#define SWSTATS_START_LINE_STATS(pixel_t)         \
++	pixel_t r, g, g2, b;                      \
++	uint64_t yVal, var;                       \
++	unsigned int n = 0;                       \
++                                                  \
++	uint64_t sumR = 0;                        \
++	uint64_t sumG = 0;                        \
++	uint64_t sumB = 0;                        \
++	uint64_t nSamples = 0;                    \
++	uint64_t sumVar = 0;                      \
++                                                  \
++	const int *af0 = stats.afLines[0];        \
++	const int *af1 = stats.afLines[1];        \
++	int *af2 = stats.afLines[2];              \
++	int *af3 = stats.afLines[3];
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div)                                              \
+ 	if (r < kSaturationThreshold * (div) &&                                         \
+@@ -206,19 +213,25 @@
+ 	yVal += b * kBlueYMul;                                                          \
+ 	yVal = yVal * SwIspStats::kYHistogramSize / (256 * 256 * (div));                \
+ 	stats.yHistogram[yVal]++;                                                       \
+-	afCacheLines_[2][n] = afCacheLines_[2][n] - afCacheLines_[2][n + 2];            \
+-	afCacheLines_[3][n] = afCacheLines_[3][n + 1] = afCacheLines_[3][n + 2] = yVal; \
+-	var = afCacheLines_[0][n] + afCacheLines_[1][n] * 2 + afCacheLines_[2][n];      \
+-	stats.variance += var * var;                                                    \
++	af2[n] = af2[n] - af2[n + 2];                                                   \
++	af3[n] = af3[n + 1] = af3[n + 2] = yVal;                                        \
++	var = af0[n] + af1[n] * 2 + af2[n];                                             \
++	sumVar += var * var;                                                            \
+ 	n++;
+ 
+-#define SWSTATS_FINISH_LINE_STATS() \
+-	stats.sum_.r() += sumR;     \
+-	stats.sum_.g() += sumG;     \
+-	stats.sum_.b() += sumB;     \
+-	stats.numPixels_ += nSamples;
++#define SWSTATS_FINISH_LINE_STATS()                                                     \
++	stats.sum_.r() += sumR;                                                         \
++	stats.sum_.g() += sumG;                                                         \
++	stats.sum_.b() += sumB;                                                         \
++	stats.numPixels_ += nSamples;                                                   \
++                                                                                        \
++	/* The first lines of each thread have no complete lines before them. */        \
++	if (stats.afLinesSeen++ >= kAfCacheSize - 1)                                    \
++		stats.variance += sumVar;                                               \
++	std::rotate(stats.afLines.begin(), stats.afLines.begin() + 1,                   \
++		    stats.afLines.end());
+ 
+-void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], LineStats &stats)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x;
+ 	const uint8_t *src1 = src[2] + window_.x;
+@@ -243,7 +256,7 @@
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR10Line0(const uint8_t *src[], LineStats &stats)
+ {
+ 	const uint16_t *src0 = (const uint16_t *)src[1] + window_.x;
+ 	const uint16_t *src1 = (const uint16_t *)src[2] + window_.x;
+@@ -269,7 +282,7 @@
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], LineStats &stats)
+ {
+ 	const uint16_t *src0 = (const uint16_t *)src[1] + window_.x;
+ 	const uint16_t *src1 = (const uint16_t *)src[2] + window_.x;
+@@ -295,7 +308,7 @@
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], LineStats &stats)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 5 / 4;
+ 	const uint8_t *src1 = src[2] + window_.x * 5 / 4;
+@@ -321,7 +334,7 @@
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], LineStats &stats)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 5 / 4;
+ 	const uint8_t *src1 = src[2] + window_.x * 5 / 4;
+@@ -347,7 +360,7 @@
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR12PLine0(const uint8_t *src[], LineStats &stats)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 3 / 2;
+ 	const uint8_t *src1 = src[2] + window_.x * 3 / 2;
+@@ -373,7 +386,7 @@
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], LineStats &stats)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 3 / 2;
+ 	const uint8_t *src1 = src[2] + window_.x * 3 / 2;
+@@ -413,11 +426,19 @@
+ 	if (window_.width == 0)
+ 		LOG(SwStatsCpu, Error) << "Calling startFrame() without setWindow()";
+ 
++	/* One sample for every 4 pixels, which is also stored to the next 2 */
++	const unsigned int afLineLength = window_.width / 4 + 4;
++
+ 	for (auto &s : stats_) {
+ 		s.sum_ = RGB<uint64_t>({ 0, 0, 0 });
+ 		s.numPixels_ = 0;
+ 		s.variance = 0.0;
+ 		s.yHistogram.fill(0);
++
++		s.afCache.resize(kAfCacheSize * afLineLength);
++		for (unsigned int i = 0; i < kAfCacheSize; i++)
++			s.afLines[i] = s.afCache.data() + i * afLineLength;
++		s.afLinesSeen = 0;
+ 	}
+ }
+ 
+@@ -606,10 +627,6 @@
+ {
+ 	const uint8_t *src = in.planes()[0].data();
+ 	const uint8_t *linePointers[3];
+-	const unsigned afLineLen = window_.width / 2 + 2;
+-	std::vector<int> afLines(kAfCacheSize * afLineLen, 0);
+-	for (unsigned int i = 0; i < kAfCacheSize; i++)
+-		afCacheLines_[i] = afLines.data() + i * afLineLen;
+ 
+ 	/* Adjust src for starting at window_.y */
+ 	src += window_.y * stride_;
+@@ -625,11 +642,6 @@
+ 		linePointers[2] = src + stride_;
+ 		(this->*stats0_)(linePointers, stats_[0]);
+ 		src += stride_ * 2;
+-
+-		auto afLine0 = afCacheLines_[0];
+-		for (unsigned int i = 0; i < 3; i++)
+-			afCacheLines_[i] = afCacheLines_[i + 1];
+-		afCacheLines_[3] = afLine0;
+ 	}
+ }
+ 
