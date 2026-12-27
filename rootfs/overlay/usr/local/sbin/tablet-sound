@@ -1,32 +1,45 @@
 #!/bin/sh
-# Routes the sound card to the speakers, the headphones and the microphones.
-# Values from audio.gtaxlwifi.xml, (C) The LineageOS Project, by Alessandro Fontana:
-# https://github.com/alessandro-fontana/android_device_samsung_gtaxlwifi
-# The kernel switches between speakers and headphones by itself.
-err=0
-set_ctl() { amixer -q -c gtaxlwifi cset "name=$1" "$2" >/dev/null || { echo "failed: $1" >&2; err=1; }; }
-
-set_ctl 'DAC1 Playback Volume' 175
-set_ctl 'DAC L1 Mux' 'IF1 DAC1'
-set_ctl 'DAC R1 Mux' 'IF1 DAC1'
-set_ctl 'DAC L2 Source' 'Stereo DAC Mixer'
-set_ctl 'DAC R2 Source' 'Stereo DAC Mixer'
-for c in 'DAC1 Playback' 'DAC1 MIXL DAC1' 'DAC1 MIXR DAC1' \
-    'Stereo DAC MIXL DAC L1' 'Stereo DAC MIXR DAC R1' 'SPK MIXL DAC L2' 'SPK MIXR DAC R2' \
-    'SPKVOL L' 'SPKVOL R' 'SPO L MIX SPKVOL L' 'SPO R MIX SPKVOL R' 'SPO Playback' \
-    'HPO L Playback' 'HPO R Playback'; do
-    set_ctl "$c Switch" on
-done
-set_ctl 'Speaker Playback Volume' 31
-set_ctl 'Headphone Playback Volume' 31
-set_ctl 'RCV Switch' off
-
-set_ctl 'Stereo1 ADC Source' ADC1
-set_ctl 'Stereo1 ADC1 Source' ADC
-set_ctl 'IN1 Boost Volume' 53
-set_ctl 'IN3 Boost Volume' 53
-for c in 'RECMIX1L BST1' 'RECMIX1R BST1' 'RECMIX1L BST3' 'RECMIX1R BST3' \
-    'Stereo1 ADC MIXL ADC1' 'Stereo1 ADC MIXR ADC1'; do
-    set_ctl "$c Switch" on
-done
-exit $err
+# Opens the RT5659 codec's paths: sound from the I2S bus to the speakers and the
+# headphones, and both microphones to the I2S bus. Follows the routes in the
+# kernel's sound/soc/codecs/rt5659.c. The volumes are 0 dB, the microphone gain
+# is +27.75 dB. Speakers or headphones: the kernel decides by the plug.
+failed=0
+while IFS='|' read -r control value; do
+    amixer -q -c gtaxlwifi cset "name=$control" "$value" >/dev/null && continue
+    echo "cannot set '$control' to '$value'" >&2
+    failed=1
+done <<'END'
+DAC L1 Mux|IF1 DAC1
+DAC R1 Mux|IF1 DAC1
+DAC1 MIXL DAC1 Switch|on
+DAC1 MIXR DAC1 Switch|on
+DAC1 Playback Switch|on
+DAC1 Playback Volume|175
+Stereo DAC MIXL DAC L1 Switch|on
+Stereo DAC MIXR DAC R1 Switch|on
+DAC L2 Source|Stereo DAC Mixer
+DAC R2 Source|Stereo DAC Mixer
+SPK MIXL DAC L2 Switch|on
+SPK MIXR DAC R2 Switch|on
+SPKVOL L Switch|on
+SPKVOL R Switch|on
+Speaker Playback Volume|31
+SPO L MIX SPKVOL L Switch|on
+SPO R MIX SPKVOL R Switch|on
+SPO Playback Switch|on
+Headphone Playback Volume|31
+HPO L Playback Switch|on
+HPO R Playback Switch|on
+RCV Switch|off
+IN1 Boost Volume|53
+IN3 Boost Volume|53
+RECMIX1L BST1 Switch|on
+RECMIX1R BST1 Switch|on
+RECMIX1L BST3 Switch|on
+RECMIX1R BST3 Switch|on
+Stereo1 ADC Source|ADC1
+Stereo1 ADC1 Source|ADC
+Stereo1 ADC MIXL ADC1 Switch|on
+Stereo1 ADC MIXR ADC1 Switch|on
+END
+exit $failed

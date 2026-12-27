@@ -1,16 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The device tree S-BOOT asks for beside the kernel. Only the loader sees it:
+ * Linux gets the tablet's own tree from the kernel build. S-BOOT compares the
+ * model_info numbers with the board, then writes the command line and the
+ * ramdisk's place into /chosen and the RAM into the memory nodes, which are
+ * laid out as in the kernel's exynos7870.dtsi.
+ */
 /dts-v1/;
 
 / {
-	compatible = "samsung,exynos7870";
 	#address-cells = <2>;
 	#size-cells = <1>;
+	compatible = "samsung,exynos7870";
 
 	model_info-chip = <7870>;
 	model_info-hw_rev = <0>;
 	model_info-hw_rev_end = <255>;
 
-	chosen {
-	};
+	chosen { };
 
 	memory@80000000 {
 		device_type = "memory";
