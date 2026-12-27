@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Sun, 27 Dec 2026 15:10:47 +0200
+Subject: [PATCH 1/2] arm64: dts: exynos7870-gtaxllte: give the accelerometer
+ matrix as Linux expects
+
+iio-sensor-proxy turned the screen upside down: the matrix of the Wi-Fi
+model is made for Android, which has the opposite sign on every axis.
+---
+ arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+index a42d84daf..beae5843c 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+@@ -68,3 +68,15 @@ &hsi2c0 {
+ 		     <GIC_SPI 372 IRQ_TYPE_LEVEL_HIGH>;
+ 	samsung,hsi2c-batcher;
+ };
++
++&i2c7 {
++	accelerometer@1d {
++		/*
++		 * The Wi-Fi model's matrix follows Android, where an axis
++		 * pointing up reads positive. Linux expects the opposite.
++		 */
++		mount-matrix = "-1",  "0",  "0",
++				"0", "-1",  "0",
++				"0",  "0",  "1";
++	};
++};

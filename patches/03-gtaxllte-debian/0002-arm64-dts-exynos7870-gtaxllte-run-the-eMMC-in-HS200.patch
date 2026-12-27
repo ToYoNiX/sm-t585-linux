@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Sun, 27 Dec 2026 15:10:47 +0200
+Subject: [PATCH 2/2] arm64: dts: exynos7870-gtaxllte: run the eMMC in HS200
+
+24 reads failed with a CRC error in 35 minutes of use and had to be
+repeated.
+---
+ arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+index beae5843c..cc63cbc3a 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+@@ -80,3 +80,14 @@ accelerometer@1d {
+ 				"0",  "0",  "1";
+ 	};
+ };
++
++/*
++ * HS400 gives data CRC errors (-84) under load on the SM-T585, with the BJTD4R
++ * card at least. Stay in HS200, which is tuned.
++ */
++&mmc0 {
++	/delete-property/ mmc-hs400-1_8v;
++	/delete-property/ mmc-hs400-enhanced-strobe;
++	/delete-property/ samsung,hs400-enhanced-strobe-only;
++	/delete-property/ samsung,hs400-ulp-mode;
++};
