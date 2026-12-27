@@ -40,6 +40,7 @@ src=/repo/modem/src
 gcc "${cflags[@]}" -I. $src/t585-mm.c $src/sms.c interfaces.c -o t585-mm $glib
 gcc "${cflags[@]}" $src/test-sms.c $src/sms.c -o test-sms $glib
 ./test-sms | grep -c '^ok'
+gcc "${cflags[@]}" $src/t585-call-sound.c -o t585-call-sound $glib $(pkg-config --cflags --libs libpulse libpulse-mainloop-glib alsa)
 
 g=(-DENAGLO -DENAGAL -DENACMP -DENAQZS -ffunction-sections -fdata-sections -Ignss/src -IRTKLIB/src)
 mkdir b-gnss
@@ -66,6 +67,7 @@ install -d "$p/usr/lib/systemd/system/sockets.target.wants"
 ln -s ../t585-gps.socket "$p/usr/lib/systemd/system/sockets.target.wants/t585-gps.socket"
 install -D -m 644 $f/63-modem.rules "$p/usr/lib/udev/rules.d/63-t585-modem.rules"
 install -D -m 644 $f/t585.conf "$p/etc/geoclue/conf.d/t585.conf"
+install -D -m 644 $f/t585-modem.conf "$p/usr/share/dbus-1/system.d/t585-modem.conf"
 doc=$p/usr/share/doc/t585-modem
 install -D -m 644 /repo/modem/copyright "$doc/copyright"
 install -m 644 gnss/LICENSE "$doc/LICENSE.open-exynos-gnss"
@@ -89,9 +91,34 @@ Description: LTE modem and GPS of the Samsung Galaxy Tab A 10.1 LTE (SM-T585)
  shannond for the modem, t585-mm that shows it to the desktop as ModemManager
  does, and the open GPS receiver software and firmware.
 END
+
+# a package of its own: the console image needs no sound libraries
+s=$w/call-sound
+install -D -m 755 t585-call-sound "$s/usr/libexec/t585-call-sound"
+strip "$s/usr/libexec/t585-call-sound"
+install -D -m 644 $f/t585-call-sound.service "$s/usr/lib/systemd/user/t585-call-sound.service"
+install -d "$s/usr/lib/systemd/user/default.target.wants" "$s/DEBIAN"
+ln -s ../t585-call-sound.service "$s/usr/lib/systemd/user/default.target.wants/t585-call-sound.service"
+install -D -m 644 /repo/modem/copyright "$s/usr/share/doc/t585-call-sound/copyright"
+depends=$(dpkg-shlibdeps -O "$s/usr/libexec/t585-call-sound" | sed 's/^shlibs:Depends=//')
+cat > "$s/DEBIAN/control" <<END
+Package: t585-call-sound
+Version: $version
+Architecture: $arch
+Section: sound
+Priority: optional
+Maintainer: ToYoNiX
+Installed-Size: $(du -sk --apparent-size "$s" | cut -f1)
+Depends: $depends, t585-modem (= $version), pipewire-pulse
+Description: Sound of phone calls on the Samsung Galaxy Tab A 10.1 LTE (SM-T585)
+ Connects the modem to the sound card during a call, on the output that is
+ chosen in the desktop.
+END
 systemd-analyze verify --man=no "$p"/usr/lib/systemd/system/*.service 2>&1 | grep -v 'is not executable' || true
-find "$p" -exec touch -hd "@$SOURCE_DATE_EPOCH" {} +
-dpkg-deb --root-owner-group -Zxz --build "$p" /out >/dev/null
+for d in "$p" "$s"; do
+    find "$d" -exec touch -hd "@$SOURCE_DATE_EPOCH" {} +
+    dpkg-deb --root-owner-group -Zxz --build "$d" /out >/dev/null
+done
 cd /out
 apt-ftparchive packages . > Packages
 chown -R "$OWNER" /out

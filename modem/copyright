@@ -18,6 +18,10 @@ License: GPL-2.0-or-later
 Comment: The idea of showing such a modem as ModemManager comes from s21-modem,
  https://github.com/PhialsBasement/s21-modem; none of its code is used.
 
+Files: usr/libexec/t585-call-sound
+Copyright: 2026 ToYoNiX
+License: GPL-2.0-or-later
+
 Files: usr/libexec/t585-gps usr/libexec/t585-modem-prepare
 Copyright: 2026 ToYoNiX
 License: GPL-2.0-only

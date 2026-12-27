@@ -20,6 +20,7 @@
 #define SIM		ROOT "/SIM/0"
 #define MM		"org.freedesktop.ModemManager1"
 #define ERR		MM ".Error.Core."
+#define SOUND		"io.github.toyonix.t585.CallSound"
 #define CID		1
 #define REGISTER_WAIT	60	/* s */
 #define CALL_KEPT	60	/* s an ended call stays, for programs that do not delete it */
@@ -1173,6 +1174,26 @@ static void voice_method(struct object *o, const char *member, GVariant *args, G
 	}
 }
 
+/* From t585-call-sound: what calls are heard on, and whether the microphone is off */
+static void sound_method(struct object *o, const char *member, GVariant *args, GDBusMethodInvocation *inv)
+{
+	static const char *const outputs[] = { "speaker", "headphones", "headset", NULL };
+	const char *output;
+	gboolean mute;
+	char *line;
+
+	(void)o, (void)member;
+	g_variant_get(args, "(&sb)", &output, &mute);
+	if (!g_strv_contains(outputs, output)) {
+		fail(inv, "InvalidArgs", "not an output");
+		return;
+	}
+	line = g_strconcat("call path ", output, NULL);
+	ask(line, NULL, NULL, NULL);
+	g_free(line);
+	ask(mute ? "call mute on" : "call mute off", NULL, pass, inv);
+}
+
 /* ---- messages ---- */
 
 struct stored {
@@ -1860,6 +1881,7 @@ static const struct {
 	{ MM ".Sim", sim_method, "Device.Control", "" },
 	{ MM ".Modem.Voice", voice_method, "Voice", "ListCalls" },
 	{ MM ".Call", call_method, "Voice", "" },
+	{ SOUND, sound_method, "Voice", "" },
 	{ MM ".Modem.Messaging", messaging_method, "Messaging", "List" },
 	{ MM ".Sms", sms_method, "Messaging", "" },
 };
@@ -2075,6 +2097,12 @@ static const GDBusSignalInfo *const manager_signals[] = { &added, &removed, NULL
 static const GDBusInterfaceInfo object_manager = { -1, "org.freedesktop.DBus.ObjectManager",
 	(GDBusMethodInfo **)manager_methods, (GDBusSignalInfo **)manager_signals, NULL, NULL };
 
+static const GDBusArgInfo output_arg = { -1, "output", "s", NULL }, mute_arg = { -1, "mute", "b", NULL };
+static const GDBusArgInfo *const sound_args[] = { &output_arg, &mute_arg, NULL };
+static const GDBusMethodInfo set_sound = { -1, "Set", (GDBusArgInfo **)sound_args, NULL, NULL };
+static const GDBusMethodInfo *const sound_methods[] = { &set_sound, NULL };
+static const GDBusInterfaceInfo call_sound = { -1, SOUND, (GDBusMethodInfo **)sound_methods, NULL, NULL, NULL };
+
 static void name_lost(GDBusConnection *c, const char *name, gpointer data)
 {
 	(void)c, (void)data;
@@ -2118,6 +2146,7 @@ int main(int argc, char **argv)
 	root = object_new(ROOT);
 	add(root, &org_freedesktop_modem_manager1_interface);
 	add(root, &object_manager);
+	add(root, &call_sound);
 	set(root, MM, "Version", g_variant_new_string("1.24.0"));
 	publish(root);
 	sms_load();

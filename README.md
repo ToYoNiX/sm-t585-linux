@@ -30,7 +30,7 @@ The KDE image has not been tried on a tablet yet.
 | Speakers, built-in microphone | works |
 | Front and rear camera, rear autofocus | works with the patched libcamera, see below; the colours are not calibrated |
 | Battery charge limit | can be switched on, see below; not tested through a full charge yet |
-| LTE data, SMS, phone calls, SIM PIN | included, not tested on Linux yet; calls have no sound, see below |
+| LTE data, SMS, phone calls with sound, SIM PIN | included, not tested on the tablet yet, see below |
 | GPS | included, not tested on Linux yet |
 | Headphones, headset microphone, headset calls | set up, not tested |
 | Hardware video decoding | the driver loads the open firmware; Firefox cannot use it yet |
@@ -118,7 +118,9 @@ mmcli -m any                      # state, signal, operator
 sudo nmcli connection add type gsm ifname '*' con-name mobile apn YOUR-APN
 ```
 
-- **Calls have no sound yet.** They connect and ring, but nobody hears anything.
+- Calls are heard on the output chosen in the desktop's sound menu, speaker or headphones, also when
+  it is changed during a call. The speaker button in the call window does nothing. Bluetooth headsets
+  do not work for these calls.
 - Calls use the carrier's 2G or 3G network. Where only 4G is left, they do not work: VoLTE is not
   supported.
 - An SMS is saved on the tablet before the network is told that it arrived. MMS is not set up.
@@ -128,6 +130,9 @@ does, and runs in place of ModemManager, so USB modems are not supported. On the
 `t585-modem-prepare` copies the modem's firmware from the tablet's `RADIO` partition and its data from
 `EFS`. It only reads `EFS`. The copy in `/var/lib/t585-modem` holds the tablet's IMEI: never
 publish it, or an image of a tablet that has been started.
+
+The sound of a call does not pass through Linux: the mixer chip connects the modem to the codec.
+`t585-call-sound` switches that on during a call and passes on the desktop's output, volume and mute.
 
 ### GPS
 
@@ -190,7 +195,7 @@ a release.
 | `rootfs/` | Debian package lists (`variants/`, `desktop-packages`), configuration (`overlay*/`) and extra files (`files.conf`) |
 | `mesa/` | graphics library patches and build |
 | `libcamera/` | camera library and PipeWire patches and build |
-| `modem/` | modem and GPS programs: pinned sources, a patch, our own programs (`src/`) and services (`files/`) |
+| `modem/` | modem and GPS programs: pinned sources, patches, our own programs (`src/`) and services (`files/`) |
 | `scripts/` | the build steps |
 
 ## Credits
@@ -207,6 +212,9 @@ a release.
 - PipeWire patch for libcamera 0.8: Barnabás Pőcze, from
   [PipeWire](https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/15c4a92ceae560a4e8c6c14b8c338db075860a57).
 - [open-exynos-mfc](https://github.com/ElDavoo/open-exynos-mfc), the video codec firmware, by Davide Palma.
+- The [modem route](https://github.com/a3y17lte-mainline/kernel_samsung_exynos7870/commit/f07ad12b0bb6569ca50bfe9e460caf4991796eb3)
+  of the Galaxy A3's mixer driver by Martin Štrobl: our kernel patch for the sound of calls uses its
+  registers and values.
 - [shannond](https://github.com/ElDavoo/hardware_samsung_shannond), the modem program, by Martin Štrobl
   and Davide Palma, with [libsamsung-ipc](https://github.com/ElDavoo/external_libsamsung-ipc) by
   the Replicant project's authors and Martin Štrobl.
@@ -228,7 +236,7 @@ GPL-2.0-only, see [LICENSE](LICENSE), except where a file says otherwise:
 - `mesa/patches` changes Mesa and is under its MIT license. The video firmware is MIT too.
 - `libcamera/patches` changes libcamera and is under its LGPL-2.1-or-later license.
   `libcamera/pipewire-patches` changes PipeWire and is under its MIT license.
-- `modem/`: shannond, `modem/patches`, `t585-mm` and the SMS code are GPL-2.0-or-later. The GPS receiver
+- `modem/`: shannond, `modem/patches`, `t585-mm`, `t585-call-sound` and the SMS code are GPL-2.0-or-later. The GPS receiver
   and firmware are MIT, RTKLIB is BSD-2-Clause. Every release has their exact sources in
   `t585-modem_*.sources.tar.xz`.
 - Some files added by the kernel patches carry their own GPL-compatible license line.
