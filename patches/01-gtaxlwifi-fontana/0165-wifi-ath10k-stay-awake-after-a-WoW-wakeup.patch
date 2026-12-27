@@ -1,0 +1,94 @@
+From 1e693406e03a2126d8b098e72b29c537ff17f6a5 Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Sun, 22 Nov 2026 21:17:25 +0100
+Subject: [PATCH] wifi: ath10k: stay awake after a WoW wakeup
+
+A system that goes back to sleep at once after a WoW wakeup loses what
+the wakeup was for: the frame that woke it and its answers, and the time
+the firmware needs to tell the AP that the station sleeps again. Stay
+awake 2 s after every wakeup.
+
+When the firmware cannot renew the group key, as with SAE, it wakes the
+host with the AP's message 1 and hands it over: wpa_supplicant answers
+it. Stay awake 5 s then, as the vendor driver does for the connection
+events, and do not report the connection as lost from the offload
+status, which interrupted the renewal and forced a reconnection.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/net/wireless/ath/ath10k/wmi-tlv.c |  3 +++
+ drivers/net/wireless/ath/ath10k/wmi.c     | 13 +++++++++++++
+ drivers/net/wireless/ath/ath10k/wow.c     |  1 +
+ drivers/net/wireless/ath/ath10k/wow.h     |  6 ++++++
+ 4 files changed, 23 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath10k/wmi-tlv.c b/drivers/net/wireless/ath/ath10k/wmi-tlv.c
+index 528299326..c7f00064d 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi-tlv.c
++++ b/drivers/net/wireless/ath/ath10k/wmi-tlv.c
+@@ -560,6 +560,9 @@ static void ath10k_wmi_tlv_event_gtk_offload_status(struct ath10k *ar,
+ 		ath10k_dbg(ar, ATH10K_DBG_WMI,
+ 			   "wmi tlv gtk rekey missed in wow on vdev %i\n",
+ 			   arvif->vdev_id);
++		/* the firmware handed message 1 to the host, which renews the key */
++		if (ar->wow.gtk_msg_to_host)
++			goto out;
+ 		ieee80211_connection_loss(arvif->vif);
+ 		goto out;
+ 	}
+diff --git a/drivers/net/wireless/ath/ath10k/wmi.c b/drivers/net/wireless/ath/ath10k/wmi.c
+index 6e8bcae5f..97b6a5161 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi.c
++++ b/drivers/net/wireless/ath/ath10k/wmi.c
+@@ -4691,6 +4691,19 @@ void ath10k_wmi_event_wow_wakeup_host(struct ath10k *ar, struct sk_buff *skb)
+ 
+ 	ath10k_dbg(ar, ATH10K_DBG_WMI, "wow wakeup host reason %s\n",
+ 		   wow_reason(ev.wake_reason));
++
++	/*
++	 * Stay awake for what the wakeup brings before the next suspend: the
++	 * frame that woke the host and the answers to it, and the time the
++	 * firmware needs to tell the AP that the station sleeps again. When
++	 * the firmware could not renew the group key, it hands the AP's
++	 * message 1 to the host with the wakeup: wpa_supplicant answers it,
++	 * as with the vendor driver, which also stays awake 5 s for the
++	 * connection events.
++	 */
++	ar->wow.gtk_msg_to_host = ev.wake_reason == WOW_REASON_GTK_HS_ERR;
++	pm_wakeup_dev_event(ar->dev, ar->wow.gtk_msg_to_host ?
++			    ATH10K_WOW_GTK_WAKE_MS : ATH10K_WOW_WAKE_MS, false);
+ }
+ 
+ void ath10k_wmi_event_dcs_interference(struct ath10k *ar, struct sk_buff *skb)
+diff --git a/drivers/net/wireless/ath/ath10k/wow.c b/drivers/net/wireless/ath/ath10k/wow.c
+index 1457a04fa..e52340184 100644
+--- a/drivers/net/wireless/ath/ath10k/wow.c
++++ b/drivers/net/wireless/ath/ath10k/wow.c
+@@ -762,6 +762,7 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
+ 
+ 	ath10k_mac_wait_tx_complete(ar);
+ 
++	ar->wow.gtk_msg_to_host = false;
+ 	ath10k_wow_set_suspend_dtim(ar, true);
+ 
+ 	ath10k_wow_gtk_offload(ar, true);
+diff --git a/drivers/net/wireless/ath/ath10k/wow.h b/drivers/net/wireless/ath/ath10k/wow.h
+index 004a7420a..f0bccd690 100644
+--- a/drivers/net/wireless/ath/ath10k/wow.h
++++ b/drivers/net/wireless/ath/ath10k/wow.h
+@@ -9,8 +9,14 @@ struct ath10k_wow {
+ 	u32 max_num_patterns;
+ 	struct completion wakeup_completed;
+ 	struct wiphy_wowlan_support wowlan_support;
++	/* the firmware handed the AP's group key message 1 to the host */
++	bool gtk_msg_to_host;
+ };
+ 
++/* time awake after a WoW wakeup */
++#define ATH10K_WOW_WAKE_MS 2000
++#define ATH10K_WOW_GTK_WAKE_MS 5000
++
+ #ifdef CONFIG_PM
+ 
+ int ath10k_wow_init(struct ath10k *ar);

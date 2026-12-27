@@ -1,0 +1,59 @@
+From fcbdaac7287990b0474229e6ffd8bdfa9fdfee3b Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 20:36:33 +0100
+Subject: [PATCH] media: s5p-mfc: do not need contiguous memory for the kept
+ header
+
+The decoder keeps a copy of the first buffer, up to 64 KiB. With kmemdup()
+that is an order 4 allocation, which fails on a tablet with 2 GB of memory
+after some minutes of use:
+
+  DecodeComponent: page allocation failure: order:4
+  kmemdup_noprof
+  s5p_mfc_buf_queue
+
+Only the CPU reads the copy: kvmemdup() is enough.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghTCJVumvBx4YKXg4cW
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c     | 2 +-
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+index bf5501c36..38e19f5a6 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+@@ -1120,7 +1120,7 @@ static int s5p_mfc_release(struct file *file)
+ 	if (dev && ctx->type == MFCINST_DECODER)
+ 		s5p_mfc_dec_drop_header(ctx);
+ 	else
+-		kfree(ctx->hdr);
++		kvfree(ctx->hdr);
+ 	s5p_mfc_dec_ctrls_delete(ctx);
+ 	v4l2_fh_del(&ctx->fh, file);
+ 	/* vdev is gone if dev is null */
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+index d1e7ddfd2..2c2119876 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+@@ -281,7 +281,7 @@ void s5p_mfc_dec_drop_header(struct s5p_mfc_ctx *ctx)
+ {
+ 	if (ctx->hdr_buf.virt)
+ 		s5p_mfc_release_generic_buf(ctx->dev, &ctx->hdr_buf);
+-	kfree(ctx->hdr);
++	kvfree(ctx->hdr);
+ 	ctx->hdr = NULL;
+ 	ctx->hdr_len = 0;
+ 	ctx->reparse = false;
+@@ -1418,7 +1418,7 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
+ 					vb2_get_plane_payload(vb, 0));
+ 
+ 			if (vaddr && len) {
+-				ctx->hdr = kmemdup(vaddr, len, GFP_KERNEL);
++				ctx->hdr = kvmemdup(vaddr, len, GFP_KERNEL);
+ 				if (ctx->hdr)
+ 					ctx->hdr_len = len;
+ 			}

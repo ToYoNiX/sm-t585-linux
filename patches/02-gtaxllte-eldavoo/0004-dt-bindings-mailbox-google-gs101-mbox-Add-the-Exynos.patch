@@ -1,0 +1,73 @@
+From 62b62dcf7c172158608954151f91996b1af276f9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20=C5=A0trobl?= <recordyletsplays@gmail.com>
+Date: Sun, 15 Nov 2026 14:59:11 +0100
+Subject: [PATCH] dt-bindings: mailbox: google,gs101-mbox: Add the Exynos7870
+ modem mailbox
+
+The Exynos7870 has the same mailbox controller between its application
+processor and its integrated modem. The modem does not use it as a
+single doorbell: each of the 16 interrupts per direction has a meaning
+of its own, and the shared registers carry status words.
+
+Add a compatible for it with one mailbox cell, the interrupt number.
+---
+ .../bindings/mailbox/google,gs101-mbox.yaml   | 28 ++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/mailbox/google,gs101-mbox.yaml b/Documentation/devicetree/bindings/mailbox/google,gs101-mbox.yaml
+index c109c1f7a..ae874e9e4 100644
+--- a/Documentation/devicetree/bindings/mailbox/google,gs101-mbox.yaml
++++ b/Documentation/devicetree/bindings/mailbox/google,gs101-mbox.yaml
+@@ -18,10 +18,16 @@ description:
+   The controller just raises the interrupt to the firmware after the
+   ACPM interface has written the message to SRAM.
+ 
++  The mailbox between the application processor and the modem of the
++  Exynos7870 uses the 16 interrupts in each direction as separate channels and
++  its shared registers for status words. The mailbox specifier is the
++  interrupt number.
++
+ properties:
+   compatible:
+     enum:
+       - google,gs101-mbox
++      - samsung,exynos7870-mbox
+       - samsung,exynos850-mbox
+ 
+   reg:
+@@ -39,7 +45,12 @@ properties:
+     maxItems: 1
+ 
+   '#mbox-cells':
+-    const: 0
++    enum: [0, 1]
++
++  wakeup-source:
++    description:
++      A message from the peer, for example the modem reporting an incoming
++      call, wakes the system.
+ 
+ required:
+   - compatible
+@@ -49,6 +60,21 @@ required:
+   - interrupts
+   - '#mbox-cells'
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: samsung,exynos7870-mbox
++    then:
++      properties:
++        '#mbox-cells':
++          const: 1
++    else:
++      properties:
++        '#mbox-cells':
++          const: 0
++
+ additionalProperties: false
+ 
+ examples:

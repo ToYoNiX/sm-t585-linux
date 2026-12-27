@@ -1,0 +1,88 @@
+From d1979ff14a1d00807c7b05faef3330967fa60d3a Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Mon, 9 Nov 2026 09:09:14 +0100
+Subject: [PATCH] arm64: dts: exynos7870-gtaxlwifi: keep the GPU OPPs above MIF
+ and INT
+
+BUCK2 supplies MIF, INT and DISP as well as the GPU: the vendor kernel
+scales all of them on that regulator, and the highest request wins.
+Here they have no DVFS and keep the bootloader's clocks, MIF at 902 MHz,
+so the GPU OPPs set the rail alone, and at the lowest one, 625 mV, the
+memory controller and the bus ran well below what the vendor kernel
+gives them (743.75 mV for MIF at 902 MHz on this unit). Units with less
+margin corrupted memory or hung as soon as the GPU driver probed.
+
+Raise every GPU OPP to at least the highest level of MIF, INT and DISP
+on the unit the table comes from, INT at 400 MHz plus 25 mV: 793.75 mV.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ .../boot/dts/exynos/exynos7870-gtaxlwifi.dts  | 24 ++++++++++++-------
+ 1 file changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
+index edb17886b..b7ce04446 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
+@@ -465,6 +465,13 @@ gps {
+  * "dvfs_g3d"), at the ASV table 5 group 5 voltages fused in the unit
+  * they were read from, plus the 20 mV margin of the vendor Mali driver,
+  * rounded to the 6.25 mV PMIC step.
++ *
++ * BUCK2 also supplies MIF, INT and DISP, which the vendor kernel scales
++ * on the same regulator; here they have no DVFS and keep the clocks the
++ * bootloader set, MIF at 902 MHz. No OPP goes below their highest level
++ * on that unit, INT at 400 MHz plus 25 mV, so the memory controller and
++ * the bus are never undervolted while the GPU idles. The bootloader
++ * rewrites all of these with the values of the chip it runs on.
+  */
+ &gpu {
+ 	status = "okay";
+@@ -477,27 +484,27 @@ gpu_opp_table: opp-table {
+ 
+ 		opp-343000000 {
+ 			opp-hz = /bits/ 64 <343000000>;
+-			opp-microvolt = <625000>;
++			opp-microvolt = <793750>;
+ 		};
+ 
+ 		opp-450000000 {
+ 			opp-hz = /bits/ 64 <450000000>;
+-			opp-microvolt = <662500>;
++			opp-microvolt = <793750>;
+ 		};
+ 
+ 		opp-545000000 {
+ 			opp-hz = /bits/ 64 <545000000>;
+-			opp-microvolt = <706250>;
++			opp-microvolt = <793750>;
+ 		};
+ 
+ 		opp-676000000 {
+ 			opp-hz = /bits/ 64 <676000000>;
+-			opp-microvolt = <768750>;
++			opp-microvolt = <793750>;
+ 		};
+ 
+ 		opp-728000000 {
+ 			opp-hz = /bits/ 64 <728000000>;
+-			opp-microvolt = <787500>;
++			opp-microvolt = <793750>;
+ 		};
+ 
+ 		opp-845000000 {
+@@ -771,9 +778,10 @@ buck1_reg: buck1 {
+ 
+ 			/*
+ 			 * BUCK2 (G3D) is declared for GPU DVFS: without
+-			 * constraints, voltage changes are rejected. Range and
+-			 * ramp from the vendor kernel; always on, as there,
+-			 * because it supplies a SoC power domain.
++			 * constraints, voltage changes are rejected. It also
++			 * supplies MIF, INT and DISP (see the GPU OPPs). Range
++			 * and ramp from the vendor kernel; always on, as there,
++			 * because it supplies SoC power domains.
+ 			 */
+ 			buck2_reg: buck2 {
+ 				regulator-name = "vdd_g3d";

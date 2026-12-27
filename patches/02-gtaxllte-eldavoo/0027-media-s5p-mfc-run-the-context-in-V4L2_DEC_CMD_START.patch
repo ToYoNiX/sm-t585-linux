@@ -1,0 +1,31 @@
+From 863ef84a552edb80e57981d5aa9ee44aeb674808 Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 10:45:36 +0100
+Subject: [PATCH] media: s5p-mfc: run the context in V4L2_DEC_CMD_START
+
+Now that the capture buffers stay queued after a drain, the context can
+be ready as soon as the state is running again, if the application has
+queued stream buffers before. Schedule it, as mainline does since commit
+4163dbc9f262 ("media: s5p-mfc: support V4L2_DEC_CMD_START").
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+index f9b3d9dc9..d1e7ddfd2 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+@@ -1074,6 +1074,9 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
+ 			ctx->state = MFCINST_RUNNING;
+ 		spin_unlock_irqrestore(&dev->irqlock, flags);
+ 		vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
++		if (s5p_mfc_ctx_ready(ctx))
++			set_work_bit_irqsave(ctx);
++		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
+ 		break;
+ 	default:
+ 		return -EINVAL;

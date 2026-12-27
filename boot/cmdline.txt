@@ -1,0 +1,1 @@
+console=tty1 fbcon=rotate:1 panic=10 s3c2410_wdt.tmr_atboot=1

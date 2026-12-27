@@ -1,0 +1,35 @@
+From 5e8a7fc51f476e2eab84b0a3079da950f6cd759e Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Thu, 19 Nov 2026 19:05:59 +0100
+Subject: [PATCH] mmc: dw_mmc: report data errors
+
+A data error is retried by the block driver, and if the retry works
+nothing is logged: dw_mci_data_complete() prints the status only at
+debug level. A card that fails some transfers at full speed is then
+just slower, and the log gives no hint of it.
+
+Print data errors as a rate-limited warning, with the error, the raw
+interrupt status and the size of the transfer.
+
+Link: https://github.com/alessandro-fontana/gtaxlwifi-lineageos/issues/8
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/mmc/host/dw_mmc.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/mmc/host/dw_mmc.c b/drivers/mmc/host/dw_mmc.c
+index 0a4a6b3ee..c54bf19d1 100644
+--- a/drivers/mmc/host/dw_mmc.c
++++ b/drivers/mmc/host/dw_mmc.c
+@@ -1846,7 +1846,9 @@ static int dw_mci_data_complete(struct dw_mci *host, struct mmc_data *data)
+ 			data->error = -EILSEQ;
+ 		}
+ 
+-		dev_dbg(host->dev, "data error, status 0x%08x\n", status);
++		dev_warn_ratelimited(host->dev,
++				     "data error %d, status 0x%08x, %u blocks\n",
++				     data->error, status, data->blocks);
+ 
+ 		/*
+ 		 * After an error, there may be data lingering

@@ -1,0 +1,653 @@
+From 449b768d721a32699a05b85672e22f3733de947a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20=C5=A0trobl?= <recordyletsplays@gmail.com>
+Date: Mon, 16 Nov 2026 09:54:30 +0100
+Subject: [PATCH] net: wwan: exynos_modem: Load and start the firmware
+
+The modem's software expected userspace to copy the firmware into the
+modem's memory and to walk the modem through its start, one ioctl per
+step. Do it in the driver instead.
+
+The firmware image is the one on the board's RADIO partition: a table of
+contents followed by the modem's loader ("BOOT") and its firmware
+("MAIN"). The modem's non-volatile data is a second file. The modem
+changes that data while it runs, and the image is 36 MiB, so the parts
+are loaded directly into the modem's memory with partial firmware
+requests, which also keeps both files out of the firmware cache.
+
+The sequence is the one of the vendor's boot daemon: unlock the firmware
+region, load, have the secure monitor verify and lock it, power the modem
+on, wait for the loader, greet it twice on the boot channel and wait for
+the firmware to report in.
+---
+ drivers/net/wwan/Kconfig                   |   1 +
+ drivers/net/wwan/exynos_modem/Makefile     |   2 +-
+ drivers/net/wwan/exynos_modem/boot.c       | 257 +++++++++++++++++++++
+ drivers/net/wwan/exynos_modem/ctrl.c       |  76 ++++--
+ drivers/net/wwan/exynos_modem/fw.h         |  72 ++++++
+ drivers/net/wwan/exynos_modem/modem.h      |   6 +
+ drivers/net/wwan/exynos_modem/sipc5_test.c |  81 ++++++-
+ 7 files changed, 479 insertions(+), 16 deletions(-)
+ create mode 100644 drivers/net/wwan/exynos_modem/boot.c
+ create mode 100644 drivers/net/wwan/exynos_modem/fw.h
+
+diff --git a/drivers/net/wwan/Kconfig b/drivers/net/wwan/Kconfig
+index bd338ac3c..59a33d67b 100644
+--- a/drivers/net/wwan/Kconfig
++++ b/drivers/net/wwan/Kconfig
+@@ -100,6 +100,7 @@ config EXYNOS_MODEM
+ 	depends on HAVE_ARM_SMCCC
+ 	depends on MAILBOX
+ 	depends on PM
++	select FW_LOADER
+ 	help
+ 	  Interface to the cellular modem (communication processor) that is
+ 	  integrated in Samsung Exynos SoCs such as the Exynos7870, with the
+diff --git a/drivers/net/wwan/exynos_modem/Makefile b/drivers/net/wwan/exynos_modem/Makefile
+index 6b6314c7b..5829203d6 100644
+--- a/drivers/net/wwan/exynos_modem/Makefile
++++ b/drivers/net/wwan/exynos_modem/Makefile
+@@ -1,6 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+ obj-$(CONFIG_EXYNOS_MODEM) += exynos_modem.o
+-exynos_modem-y := ctrl.o link.o
++exynos_modem-y := boot.o ctrl.o link.o
+ 
+ obj-$(CONFIG_EXYNOS_MODEM_KUNIT_TEST) += sipc5_test.o
+diff --git a/drivers/net/wwan/exynos_modem/boot.c b/drivers/net/wwan/exynos_modem/boot.c
+new file mode 100644
+index 000000000..8e340a163
+--- /dev/null
++++ b/drivers/net/wwan/exynos_modem/boot.c
+@@ -0,0 +1,257 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung Exynos integrated modem: loading and starting the firmware
++ *
++ * The modem runs from a region of the system RAM. The application processor
++ * copies the loader, the firmware and the modem's non-volatile data there,
++ * asks the secure monitor to verify and lock the region, releases the modem
++ * and then greets the loader on the boot channel. The loader answers and
++ * starts the firmware, which reports in with PHONE_START.
++ */
++
++#include <linux/firmware.h>
++#include <linux/unaligned.h>
++#include <linux/property.h>
++#include <linux/slab.h>
++#include <linux/skbuff.h>
++#include <linux/wait.h>
++
++#include "fw.h"
++#include "modem.h"
++
++/* Greetings of the boot channel handshake and the loader's answers */
++#define BOOT_HELLO		0x900d
++#define BOOT_HELLO_ACK		0xa00d
++#define BOOT_START		0x9f00
++#define BOOT_START_ACK		0xaf00
++#define BOOT_ACK_TIMEOUT	(2 * HZ)
++
++struct exmodem_boot_port {
++	struct exmodem_port port;
++	struct sk_buff_head rxq;
++	wait_queue_head_t wq;
++};
++
++static void boot_port_rx(struct exmodem_port *port, struct sk_buff *skb)
++{
++	struct exmodem_boot_port *bp = container_of(port, struct exmodem_boot_port,
++						    port);
++
++	skb_queue_tail(&bp->rxq, skb);
++	wake_up(&bp->wq);
++}
++
++static int boot_exchange(struct exmodem *md, struct exmodem_boot_port *bp,
++			 u32 hello, u32 ack)
++{
++	struct sk_buff *skb;
++	u32 answer;
++	int ret;
++
++	skb = alloc_skb(EXMODEM_TX_HEADROOM + sizeof(__le32) +
++			EXMODEM_TX_TAILROOM, GFP_KERNEL);
++	if (!skb)
++		return -ENOMEM;
++
++	skb_reserve(skb, EXMODEM_TX_HEADROOM);
++	put_unaligned_le32(hello, skb_put(skb, sizeof(__le32)));
++
++	ret = exmodem_link_send(md, SIPC5_CH_BOOT_0, skb);
++	if (ret)
++		return ret;
++
++	if (!wait_event_timeout(bp->wq, !skb_queue_empty(&bp->rxq),
++				BOOT_ACK_TIMEOUT))
++		return -ETIMEDOUT;
++
++	skb = skb_dequeue(&bp->rxq);
++	if (skb->len < sizeof(__le32)) {
++		kfree_skb(skb);
++		return -EPROTO;
++	}
++
++	answer = get_unaligned_le32(skb->data);
++	kfree_skb(skb);
++
++	if (answer != ack) {
++		dev_err(md->dev, "loader answered %#x to %#x\n", answer, hello);
++		return -EPROTO;
++	}
++
++	return 0;
++}
++
++static int boot_handshake(struct exmodem *md)
++{
++	struct exmodem_boot_port bp = {
++		.port = { .ch = SIPC5_CH_BOOT_0, .rx = boot_port_rx },
++	};
++	int ret;
++
++	skb_queue_head_init(&bp.rxq);
++	init_waitqueue_head(&bp.wq);
++
++	ret = exmodem_port_register(md, &bp.port);
++	if (ret)
++		return ret;
++
++	ret = boot_exchange(md, &bp, BOOT_HELLO, BOOT_HELLO_ACK);
++	if (!ret)
++		ret = boot_exchange(md, &bp, BOOT_START, BOOT_START_ACK);
++
++	exmodem_port_unregister(md, &bp.port);
++	skb_queue_purge(&bp.rxq);
++
++	return ret;
++}
++
++/*
++ * Load a part of a file directly into the modem's memory. Partial loads also
++ * keep the files out of the firmware cache: the image is big and the NV data
++ * changes while the modem runs.
++ */
++static int boot_load_part(struct exmodem *md, const char *name, u32 offset,
++			  u32 len, u32 dest)
++{
++	const struct firmware *fw;
++	void *buf;
++	int ret;
++
++	buf = exmodem_fw_buf(md, dest, len);
++	if (!buf) {
++		dev_err(md->dev, "%s: %#x bytes at %#x do not fit\n", name, len,
++			dest);
++		return -EINVAL;
++	}
++
++	ret = request_partial_firmware_into_buf(&fw, name, md->dev, buf, len,
++						offset);
++	if (ret)
++		return ret;
++
++	if (fw->size != len) {
++		dev_err(md->dev, "%s is truncated\n", name);
++		ret = -EINVAL;
++	}
++	release_firmware(fw);
++
++	return ret;
++}
++
++static int boot_read_toc(struct exmodem *md, const char *name,
++			 struct exmodem_toc_entry *boot,
++			 struct exmodem_toc_entry *main,
++			 struct exmodem_toc_entry *nv)
++{
++	const struct firmware *fw;
++	u8 *toc;
++	int ret;
++
++	toc = kmalloc(EXMODEM_TOC_SIZE, GFP_KERNEL);
++	if (!toc)
++		return -ENOMEM;
++
++	ret = request_partial_firmware_into_buf(&fw, name, md->dev, toc,
++						EXMODEM_TOC_SIZE, 0);
++	if (ret)
++		goto out;
++
++	ret = exmodem_toc_find(toc, fw->size, "BOOT", boot);
++	if (!ret)
++		ret = exmodem_toc_find(toc, fw->size, "MAIN", main);
++	if (!ret)
++		ret = exmodem_toc_find(toc, fw->size, "NV", nv);
++	if (!ret && (!boot->size || !main->size || !nv->size ||
++		     main->load_addr < boot->load_addr ||
++		     nv->load_addr < boot->load_addr))
++		ret = -EINVAL;
++	if (ret)
++		dev_err(md->dev, "%s: no usable table of contents\n", name);
++
++	release_firmware(fw);
++out:
++	kfree(toc);
++	return ret;
++}
++
++static int boot_load(struct exmodem *md, const char *image, const char *nv)
++{
++	struct exmodem_toc_entry boot, main, nv_part;
++	u32 base;
++	int ret;
++
++	ret = boot_read_toc(md, image, &boot, &main, &nv_part);
++	if (ret)
++		return ret;
++
++	/* An answer other than an error is information only */
++	ret = exmodem_security(md, EXMODEM_SEC_UNLOCK, 0, 0);
++	if (ret < 0)
++		return ret;
++
++	base = boot.load_addr;
++	ret = boot_load_part(md, image, boot.offset, boot.size, 0);
++	if (!ret)
++		ret = boot_load_part(md, image, main.offset, main.size,
++				     main.load_addr - base);
++	if (!ret)
++		ret = boot_load_part(md, nv, 0, nv_part.size,
++				     nv_part.load_addr - base);
++	if (!ret)
++		ret = exmodem_fw_check(md);
++	if (ret)
++		return ret;
++
++	/* The firmware region belongs to the modem from here on */
++	ret = exmodem_security(md, EXMODEM_SEC_VERIFY, boot.size, main.size);
++	if (ret) {
++		dev_err(md->dev, "firmware verification failed: %d\n", ret);
++		return ret < 0 ? ret : -EPERM;
++	}
++
++	return 0;
++}
++
++/**
++ * exmodem_boot() - load the firmware and start the modem
++ * @md: the modem
++ *
++ * Loads the two files named by the "firmware-name" property: the firmware
++ * image and the modem's non-volatile data. The NV data is read anew on every
++ * start because the modem changes it while it runs.
++ *
++ * Return: 0 once the firmware has reported in, or a negative error code.
++ */
++int exmodem_boot(struct exmodem *md)
++{
++	const char *names[2];
++	int ret;
++
++	ret = device_property_read_string_array(md->dev, "firmware-name",
++						names, ARRAY_SIZE(names));
++	if (ret < 0)
++		return ret;
++	if (ret < ARRAY_SIZE(names))
++		return -EINVAL;
++
++	ret = exmodem_reset(md);
++	if (!ret)
++		ret = boot_load(md, names[0], names[1]);
++	if (!ret)
++		ret = exmodem_power_on(md);
++	if (!ret)
++		ret = exmodem_boot_on(md);
++	if (!ret)
++		ret = exmodem_dl_start(md);
++	if (!ret)
++		ret = boot_handshake(md);
++	if (!ret)
++		ret = exmodem_boot_off(md);
++
++	if (ret) {
++		dev_err(md->dev, "modem start failed: %d\n", ret);
++		exmodem_stop(md);
++	}
++
++	return ret;
++}
+diff --git a/drivers/net/wwan/exynos_modem/ctrl.c b/drivers/net/wwan/exynos_modem/ctrl.c
+index b0c02529f..4706fbd83 100644
+--- a/drivers/net/wwan/exynos_modem/ctrl.c
++++ b/drivers/net/wwan/exynos_modem/ctrl.c
+@@ -342,6 +342,21 @@ int exmodem_security(struct exmodem *md, enum exmodem_sec_mode mode,
+ 	return ret;
+ }
+ 
++static int exmodem_fw_check_info(struct exmodem *md, const void *data)
++{
++	const __le32 *info = data;
++	u32 cp_size = get_unaligned_le32(&info[FW_MEM_INFO_CP_SIZE]);
++	u32 ipc_size = get_unaligned_le32(&info[FW_MEM_INFO_IPC_SIZE]);
++
++	if (cp_size != md->fw_size || ipc_size != md->ipc_size) {
++		dev_err(md->dev, "firmware wants %#x + %#x bytes of memory\n",
++			cp_size, ipc_size);
++		return -EFAULT;
++	}
++
++	return 0;
++}
++
+ /**
+  * exmodem_fw_write() - copy a part of an image into the modem's memory
+  * @md: the modem
+@@ -358,22 +373,16 @@ int exmodem_fw_write(struct exmodem *md, bool ipc_region, u32 offset,
+ {
+ 	size_t size = ipc_region ? md->ipc_size : md->fw_size;
+ 	void *base = ipc_region ? md->ipc_base : md->fw_base;
++	int ret;
+ 
+ 	if (len > size || offset > size - len)
+ 		return -EINVAL;
+ 
+ 	if (!ipc_region && offset == FW_MEM_INFO_OFFSET &&
+ 	    len >= FW_MEM_INFO_WORDS * sizeof(__le32)) {
+-		const __le32 *info = data;
+-		u32 cp_size = get_unaligned_le32(&info[FW_MEM_INFO_CP_SIZE]);
+-		u32 ipc_size = get_unaligned_le32(&info[FW_MEM_INFO_IPC_SIZE]);
+-
+-		if (cp_size != md->fw_size || ipc_size != md->ipc_size) {
+-			dev_err(md->dev,
+-				"firmware wants %#x + %#x bytes of memory\n",
+-				cp_size, ipc_size);
+-			return -EFAULT;
+-		}
++		ret = exmodem_fw_check_info(md, data);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	guard(mutex)(&md->lock);
+@@ -382,6 +391,36 @@ int exmodem_fw_write(struct exmodem *md, bool ipc_region, u32 offset,
+ 	return 0;
+ }
+ 
++/**
++ * exmodem_fw_buf() - where a part of the firmware goes in the modem's memory
++ * @md: the modem
++ * @offset: offset in the firmware region
++ * @len: size of the part
++ *
++ * For loading a part directly into the modem's memory. The caller checks the
++ * result with exmodem_fw_check() once all parts are loaded.
++ *
++ * Return: the address, or NULL if the part does not fit.
++ */
++void *exmodem_fw_buf(struct exmodem *md, u32 offset, u32 len)
++{
++	if (len > md->fw_size || offset > md->fw_size - len)
++		return NULL;
++
++	return md->fw_base + offset;
++}
++
++/**
++ * exmodem_fw_check() - check the loaded firmware against the memory layout
++ * @md: the modem
++ *
++ * Return: 0 or -EFAULT if the firmware was built for other region sizes.
++ */
++int exmodem_fw_check(struct exmodem *md)
++{
++	return exmodem_fw_check_info(md, md->fw_base + FW_MEM_INFO_OFFSET);
++}
++
+ /**
+  * exmodem_power_on() - power the modem up and release it from reset
+  * @md: the modem, with a verified firmware in its memory
+@@ -976,6 +1015,18 @@ static int exmodem_probe(struct platform_device *pdev)
+ 	return ret;
+ }
+ 
++/**
++ * exmodem_stop() - cut the modem's power without waiting for it
++ * @md: the modem
++ */
++void exmodem_stop(struct exmodem *md)
++{
++	exmodem_irq_set(md, md->irq_wdt, &md->irq_wdt_enabled, false);
++	exmodem_irq_set(md, md->irq_fail, &md->irq_fail_enabled, false);
++	exmodem_power_off(md);
++	exmodem_set_state(md, EXMODEM_OFFLINE);
++}
++
+ /* Give the modem the time to shut down that its software asked for */
+ static void exmodem_shutdown(struct platform_device *pdev)
+ {
+@@ -985,10 +1036,7 @@ static void exmodem_shutdown(struct platform_device *pdev)
+ 	    !wait_for_completion_timeout(&md->off_done, OFF_TIMEOUT))
+ 		dev_warn(md->dev, "the modem did not shut down\n");
+ 
+-	exmodem_irq_set(md, md->irq_wdt, &md->irq_wdt_enabled, false);
+-	exmodem_irq_set(md, md->irq_fail, &md->irq_fail_enabled, false);
+-	exmodem_power_off(md);
+-	exmodem_set_state(md, EXMODEM_OFFLINE);
++	exmodem_stop(md);
+ }
+ 
+ static void exmodem_remove(struct platform_device *pdev)
+diff --git a/drivers/net/wwan/exynos_modem/fw.h b/drivers/net/wwan/exynos_modem/fw.h
+new file mode 100644
+index 000000000..87e5542cf
+--- /dev/null
++++ b/drivers/net/wwan/exynos_modem/fw.h
+@@ -0,0 +1,72 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Samsung Exynos integrated modem: layout of the modem firmware image
++ *
++ * The image starts with a table of contents: 32-byte entries, each naming
++ * one part of the image, where it is in the file and where it is loaded in
++ * the modem's memory. The parts the modem needs are the loader ("BOOT") and
++ * the firmware ("MAIN"). The "NV" entry describes the modem's non-volatile
++ * data, which is kept in a separate file.
++ */
++#ifndef __EXYNOS_MODEM_FW_H__
++#define __EXYNOS_MODEM_FW_H__
++
++#include <linux/errno.h>
++#include <linux/string.h>
++#include <linux/types.h>
++#include <linux/unaligned.h>
++
++#define EXMODEM_TOC_ENTRY_SIZE	32
++#define EXMODEM_TOC_ENTRIES	16
++#define EXMODEM_TOC_NAME_LEN	12
++#define EXMODEM_TOC_SIZE	(EXMODEM_TOC_ENTRIES * EXMODEM_TOC_ENTRY_SIZE)
++
++/**
++ * struct exmodem_toc_entry - one part of the firmware image
++ * @offset: offset in the image file
++ * @load_addr: address in the modem's view of its memory
++ * @size: size in bytes
++ */
++struct exmodem_toc_entry {
++	u32 offset;
++	u32 load_addr;
++	u32 size;
++};
++
++/**
++ * exmodem_toc_find() - look up a part in the table of contents
++ * @data: the image
++ * @len: length of the image
++ * @name: name of the part
++ * @entry: filled in with the part's location
++ *
++ * Return: 0, -EINVAL if the image has no table of contents or -ENOENT if the
++ * part is not listed.
++ */
++static inline int exmodem_toc_find(const u8 *data, size_t len,
++				   const char *name,
++				   struct exmodem_toc_entry *entry)
++{
++	size_t name_len = strlen(name);
++	int i;
++
++	if (len < EXMODEM_TOC_SIZE ||
++	    name_len >= EXMODEM_TOC_NAME_LEN)
++		return -EINVAL;
++
++	for (i = 0; i < EXMODEM_TOC_ENTRIES; i++) {
++		const u8 *e = data + i * EXMODEM_TOC_ENTRY_SIZE;
++
++		if (memcmp(e, name, name_len) || e[name_len])
++			continue;
++
++		entry->offset = get_unaligned_le32(e + 12);
++		entry->load_addr = get_unaligned_le32(e + 16);
++		entry->size = get_unaligned_le32(e + 20);
++		return 0;
++	}
++
++	return -ENOENT;
++}
++
++#endif /* __EXYNOS_MODEM_FW_H__ */
+diff --git a/drivers/net/wwan/exynos_modem/modem.h b/drivers/net/wwan/exynos_modem/modem.h
+index e4e68d2fb..537a7b427 100644
+--- a/drivers/net/wwan/exynos_modem/modem.h
++++ b/drivers/net/wwan/exynos_modem/modem.h
+@@ -244,15 +244,21 @@ int exmodem_security(struct exmodem *md, enum exmodem_sec_mode mode,
+ 		     u32 size_boot, u32 size_main);
+ int exmodem_fw_write(struct exmodem *md, bool ipc_region, u32 offset,
+ 		     const void *data, u32 len);
++void *exmodem_fw_buf(struct exmodem *md, u32 offset, u32 len);
++int exmodem_fw_check(struct exmodem *md);
+ int exmodem_power_on(struct exmodem *md);
+ int exmodem_power_off(struct exmodem *md);
+ int exmodem_boot_on(struct exmodem *md);
+ int exmodem_dl_start(struct exmodem *md);
+ int exmodem_boot_off(struct exmodem *md);
+ int exmodem_dump_start(struct exmodem *md);
++void exmodem_stop(struct exmodem *md);
+ void exmodem_set_frontend(struct exmodem *md,
+ 			  const struct exmodem_frontend *frontend);
+ 
++/* boot.c */
++int exmodem_boot(struct exmodem *md);
++
+ /* link.c */
+ int exmodem_link_init(struct exmodem *md);
+ void exmodem_link_exit(struct exmodem *md);
+diff --git a/drivers/net/wwan/exynos_modem/sipc5_test.c b/drivers/net/wwan/exynos_modem/sipc5_test.c
+index 80c59ab6e..1b60de3f5 100644
+--- a/drivers/net/wwan/exynos_modem/sipc5_test.c
++++ b/drivers/net/wwan/exynos_modem/sipc5_test.c
+@@ -1,10 +1,13 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * KUnit tests for the SIPC5 frame and ring buffer helpers
++ * KUnit tests for the SIPC5 frame and ring buffer helpers and the firmware
++ * image's table of contents
+  */
+ 
+ #include <kunit/test.h>
++#include <linux/unaligned.h>
+ 
++#include "fw.h"
+ #include "sipc5.h"
+ 
+ #define TEST_RING_SIZE	64
+@@ -284,6 +287,79 @@ static void sipc_ring_test_frames(struct kunit *test)
+ 	sipc_test_guard(test, tr);
+ }
+ 
++static void toc_test_put(u8 *toc, int i, const char *name, u32 offset,
++			 u32 load_addr, u32 size)
++{
++	u8 *e = toc + i * EXMODEM_TOC_ENTRY_SIZE;
++
++	strscpy_pad(e, name, EXMODEM_TOC_NAME_LEN);
++	put_unaligned_le32(offset, e + 12);
++	put_unaligned_le32(load_addr, e + 16);
++	put_unaligned_le32(size, e + 20);
++	put_unaligned_le32(0xdeadbeef, e + 24);
++	put_unaligned_le32(i, e + 28);
++}
++
++/* The layout of the Galaxy A3 (2017) image */
++static u8 *toc_test_alloc(struct kunit *test)
++{
++	u8 *toc = kunit_kzalloc(test, EXMODEM_TOC_SIZE, GFP_KERNEL);
++
++	KUNIT_ASSERT_NOT_NULL(test, toc);
++	toc_test_put(toc, 0, "TOC", 0, 0, 0x200);
++	toc_test_put(toc, 1, "BOOT", 0x200, 0x40000000, 0x170c);
++	toc_test_put(toc, 2, "MAIN", 0x1920, 0x40010000, 0x2479508);
++	toc_test_put(toc, 3, "NV", 0, 0x44900000, 0x100000);
++	toc_test_put(toc, 4, "OFFSET", 0x7aa00, 0, 0x85600);
++
++	return toc;
++}
++
++static void toc_test_find(struct kunit *test)
++{
++	struct exmodem_toc_entry e;
++	u8 *toc = toc_test_alloc(test);
++
++	KUNIT_ASSERT_EQ(test, exmodem_toc_find(toc, EXMODEM_TOC_SIZE, "MAIN", &e),
++			0);
++	KUNIT_EXPECT_EQ(test, e.offset, 0x1920);
++	KUNIT_EXPECT_EQ(test, e.load_addr, 0x40010000);
++	KUNIT_EXPECT_EQ(test, e.size, 0x2479508);
++
++	KUNIT_ASSERT_EQ(test, exmodem_toc_find(toc, EXMODEM_TOC_SIZE, "NV", &e),
++			0);
++	KUNIT_EXPECT_EQ(test, e.load_addr, 0x44900000);
++	KUNIT_EXPECT_EQ(test, e.size, 0x100000);
++}
++
++static void toc_test_names(struct kunit *test)
++{
++	struct exmodem_toc_entry e;
++	u8 *toc = toc_test_alloc(test);
++
++	/* A prefix of a name is not a match, nor is a longer name */
++	KUNIT_EXPECT_EQ(test, exmodem_toc_find(toc, EXMODEM_TOC_SIZE, "N", &e),
++			-ENOENT);
++	KUNIT_EXPECT_EQ(test, exmodem_toc_find(toc, EXMODEM_TOC_SIZE, "NVX", &e),
++			-ENOENT);
++	KUNIT_EXPECT_EQ(test, exmodem_toc_find(toc, EXMODEM_TOC_SIZE, "BOO", &e),
++			-ENOENT);
++	KUNIT_EXPECT_EQ(test,
++			exmodem_toc_find(toc, EXMODEM_TOC_SIZE,
++					 "NAME_TOO_LONG", &e),
++			-EINVAL);
++}
++
++static void toc_test_short(struct kunit *test)
++{
++	struct exmodem_toc_entry e;
++	u8 *toc = toc_test_alloc(test);
++
++	KUNIT_EXPECT_EQ(test,
++			exmodem_toc_find(toc, EXMODEM_TOC_SIZE - 1, "BOOT", &e),
++			-EINVAL);
++}
++
+ static struct kunit_case sipc5_test_cases[] = {
+ 	KUNIT_CASE(sipc5_test_hdr_min),
+ 	KUNIT_CASE(sipc5_test_hdr_padded),
+@@ -296,6 +372,9 @@ static struct kunit_case sipc5_test_cases[] = {
+ 	KUNIT_CASE(sipc_ring_test_full),
+ 	KUNIT_CASE(sipc_ring_test_bad_index),
+ 	KUNIT_CASE(sipc_ring_test_frames),
++	KUNIT_CASE(toc_test_find),
++	KUNIT_CASE(toc_test_names),
++	KUNIT_CASE(toc_test_short),
+ 	{ }
+ };
+ 

@@ -1,0 +1,53 @@
+From 747ec7daf29d4e296a0cc7bd977fc7ae1a50ede1 Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Thu, 19 Nov 2026 13:52:29 +0100
+Subject: [PATCH] wifi: ath10k: stay awake for SA Query after deauth
+
+With management frame protection, an unprotected deauthentication or
+disassociation from the access point does not end the connection: the
+supplicant first checks it with a SA Query. When the frame arrives
+during one of the short wake-ups of a suspended system, the system
+suspends again before the query is answered or times out, and the
+station stays disconnected until the next wake-up.
+
+On a WPA3 access point that drops the station at each group rekey,
+with the tablet asleep, this took 60 s to 10 min per rekey. Keep the
+device awake for 2 s after such a frame: over a series of rekeys the
+station was back in 0.2-0.3 s.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/net/wireless/ath/ath10k/wmi.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath10k/wmi.c b/drivers/net/wireless/ath/ath10k/wmi.c
+index 85565262e..6e8bcae5f 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi.c
++++ b/drivers/net/wireless/ath/ath10k/wmi.c
+@@ -2528,6 +2528,9 @@ int ath10k_wmi_event_mgmt_tx_bundle_compl(struct ath10k *ar, struct sk_buff *skb
+ 	return 0;
+ }
+ 
++/* Long enough for a SA Query (1 s at most in wpa_supplicant) */
++#define ATH10K_SA_QUERY_WAKE_MS 2000
++
+ int ath10k_wmi_event_mgmt_rx(struct ath10k *ar, struct sk_buff *skb)
+ {
+ 	struct wmi_mgmt_rx_ev_arg arg = {};
+@@ -2656,6 +2659,15 @@ int ath10k_wmi_event_mgmt_rx(struct ath10k *ar, struct sk_buff *skb)
+ 		   status->freq, status->band, status->signal,
+ 		   status->rate_idx);
+ 
++	/* With management frame protection an unprotected deauthentication
++	 * or disassociation only starts a SA Query in the supplicant. If it
++	 * arrives in a short wake-up the system suspends again before the
++	 * query ends, and the station stays disconnected until the next one.
++	 */
++	if (ieee80211_is_deauth(hdr->frame_control) ||
++	    ieee80211_is_disassoc(hdr->frame_control))
++		pm_wakeup_dev_event(ar->dev, ATH10K_SA_QUERY_WAKE_MS, false);
++
+ 	ieee80211_rx_ni(ar->hw, skb);
+ 
+ 	return 0;

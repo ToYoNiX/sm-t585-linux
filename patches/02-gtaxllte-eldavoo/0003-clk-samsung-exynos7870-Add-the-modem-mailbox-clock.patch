@@ -1,0 +1,36 @@
+From e5864fa51e6c2ebd8725cded60c3d235c005225f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20=C5=A0trobl?= <recordyletsplays@gmail.com>
+Date: Sun, 15 Nov 2026 14:59:11 +0100
+Subject: [PATCH] clk: samsung: exynos7870: Add the modem mailbox clock
+
+The mailbox between the application processor and the modem gets its
+APB clock through bit 22 of the CMU_MIF gate register at 0x828, next to
+the HSI2C and ADC gates.
+
+Nothing depends on the clock while the modem is off, so it is not marked
+critical: the mailbox driver enables it.
+---
+ drivers/clk/samsung/clk-exynos7870.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/clk/samsung/clk-exynos7870.c b/drivers/clk/samsung/clk-exynos7870.c
+index 847687c54..105ab0093 100644
+--- a/drivers/clk/samsung/clk-exynos7870.c
++++ b/drivers/clk/samsung/clk-exynos7870.c
+@@ -119,6 +119,7 @@
+ #define CLK_CON_GAT_MIF_WRAP_ADC_IF_OSC_SYS		0x080c
+ #define CLK_CON_GAT_MIF_HSI2C_AP_PCLKS			0x0828
+ #define CLK_CON_GAT_MIF_HSI2C_CP_PCLKS			0x0828
++#define CLK_CON_GAT_MIF_MAILBOX_CP_PCLK			0x0828
+ #define CLK_CON_GAT_MIF_WRAP_ADC_IF_PCLK_S0		0x0828
+ #define CLK_CON_GAT_MIF_WRAP_ADC_IF_PCLK_S1		0x0828
+ #define CLK_CON_GAT_MIF_HSI2C_AP_PCLKM			0x0840
+@@ -613,6 +614,8 @@ static const struct samsung_gate_clock mif_gate_clks[] __initconst = {
+ 	GATE(CLK_GOUT_MIF_HSI2C_CP_PCLKS, "gout_mif_hsi2c_cp_pclks",
+ 	     "dout_mif_apb", CLK_CON_GAT_MIF_HSI2C_CP_PCLKS, 15, CLK_IS_CRITICAL
+ 	     | CLK_SET_RATE_PARENT, 0),
++	GATE(CLK_GOUT_MIF_MAILBOX_CP_PCLK, "gout_mif_mailbox_cp_pclk",
++	     "dout_mif_apb", CLK_CON_GAT_MIF_MAILBOX_CP_PCLK, 22, 0, 0),
+ 	GATE(CLK_GOUT_MIF_HSI2C_IPCLK, "gout_mif_hsi2c_ipclk", "dout_mif_hsi2c",
+ 	     CLK_CON_GAT_MIF_HSI2C_IPCLK, 2, CLK_IS_CRITICAL |
+ 	     CLK_SET_RATE_PARENT, 0),

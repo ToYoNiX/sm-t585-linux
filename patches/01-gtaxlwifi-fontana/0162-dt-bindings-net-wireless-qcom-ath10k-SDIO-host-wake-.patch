@@ -1,0 +1,60 @@
+From e2cb00379a28c5b31ce300837d48a8fcf974eeff Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Sun, 22 Nov 2026 21:17:25 +0100
+Subject: [PATCH] dt-bindings: net: wireless: qcom,ath10k: SDIO host-wake
+ interrupt
+
+Some SDIO boards wire a separate line on which the firmware wakes the
+host from WoW, instead of the SDIO interrupt. Allow one interrupt named
+host-wake for qcom,ath10k, and move the lower bound of twelve interrupts
+to the devices that need them.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ .../bindings/net/wireless/qcom,ath10k.yaml    | 22 +++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml b/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml
+index e667d78b3..0efd09196 100644
+--- a/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml
+@@ -27,11 +27,11 @@ properties:
+       - const: membase
+ 
+   interrupts:
+-    minItems: 12
++    minItems: 1
+     maxItems: 17
+ 
+   interrupt-names:
+-    minItems: 12
++    minItems: 1
+     maxItems: 17
+ 
+   memory-region:
+@@ -304,6 +304,24 @@ allOf:
+       required:
+         - interrupts
+ 
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: qcom,ath10k
++
++    then:
++      properties:
++        interrupts:
++          items:
++            - description:
++                Line on which the firmware wakes the host from WoW, on boards
++                that do not use the SDIO interrupt for it
++
++        interrupt-names:
++          items:
++            - const: host-wake
++
+   - not:
+       required:
+         - qcom,snoc-host-cap-8bit-quirk

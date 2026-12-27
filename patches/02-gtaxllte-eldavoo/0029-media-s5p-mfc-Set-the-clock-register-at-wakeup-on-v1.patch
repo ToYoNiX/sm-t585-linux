@@ -1,0 +1,30 @@
+From 9a3d2f0216ec232f344dd1cd35cc606c04e21982 Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 12:37:56 +0100
+Subject: [PATCH] media: s5p-mfc: Set the clock register at wakeup on v10, too
+
+s5p_mfc_init_hw() clears MFC_CLOCK_OFF after it has started the processor
+of a v10 codec, s5p_mfc_v8_wait_wakeup() does not. After system sleep the
+register can keep the value that it had, and then the hardware does not
+answer the next command.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghRpYX2xWsPZ9CzKdRw
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c
+index 625d77b2b..4b7403422 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_ctrl.c
+@@ -338,6 +338,8 @@ static int s5p_mfc_v8_wait_wakeup(struct s5p_mfc_dev *dev)
+ 	/* Release reset signal to the RISC */
+ 	dev->risc_on = 1;
+ 	mfc_write(dev, 0x1, S5P_FIMV_RISC_ON_V6);
++	if (IS_MFCV10_PLUS(dev))
++		mfc_write(dev, 0x0, S5P_FIMV_MFC_CLOCK_OFF_V10);
+ 
+ 	if (s5p_mfc_wait_for_done_dev(dev, S5P_MFC_R2H_CMD_FW_STATUS_RET)) {
+ 		mfc_err("Failed to reset MFCV8\n");

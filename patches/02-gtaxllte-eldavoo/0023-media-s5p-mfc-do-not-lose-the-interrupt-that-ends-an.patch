@@ -1,0 +1,88 @@
+From 08d91d24ef12fae52d604de2ae8158d29f1b3b5f Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 10:29:09 +0100
+Subject: [PATCH] media: s5p-mfc: do not lose the interrupt that ends an
+ aborted frame
+
+When a queue is stopped while the hardware works on a frame,
+s5p_mfc_stop_streaming() sets the state MFCINST_ABORT and waits for the
+interrupt. The interrupt handler sets int_cond, wakes the waiting task
+and calls try_run. If there are more buffers, the work bit of the
+context is still set, so try_run takes the same context, clears int_cond
+in s5p_mfc_clean_ctx_int_flags(), and only then finds that there is
+nothing to do in this state. If the task looks at int_cond after that,
+it waits until the timeout, two seconds.
+
+Clear the work bit in the handler if the context is being aborted. In
+the encoder, also change the state under irqlock, as the decoder does:
+the interrupt could come between the check and the change.
+
+On an Exynos 7870 (MFC v10.10) 9 of 24 flushes of the encoder ran into
+the timeout.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ .../media/platform/samsung/s5p-mfc/s5p_mfc.c    |  4 +++-
+ .../platform/samsung/s5p-mfc/s5p_mfc_enc.c      | 17 +++++++++++++++--
+ 2 files changed, 18 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+index 8f751ff75..e7315e62d 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+@@ -484,8 +484,10 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
+ 		}
+ 	}
+ leave_handle_frame:
++	/* aborted: stop_streaming waits, a try_run would clear int_cond */
+ 	if ((ctx->src_queue_cnt == 0 && ctx->state != MFCINST_FINISHING)
+-				    || ctx->dst_queue_cnt < ctx->pb_count)
++				    || ctx->dst_queue_cnt < ctx->pb_count
++				    || ctx->state == MFCINST_ABORT)
+ 		clear_work_bit(ctx);
+ 	s5p_mfc_hw_call(dev->mfc_ops, clear_int_flags, dev);
+ 	wake_up_ctx(ctx, reason, err);
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+index e1d3a2d23..9a526f740 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+@@ -1329,6 +1329,12 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
+ 	}
+ 
+ 	src_ready = true;
++	/*
++	 * s5p_mfc_stop_streaming() waits for this interrupt: another try_run
++	 * for this context would clear int_cond before it is seen.
++	 */
++	if (ctx->state == MFCINST_ABORT)
++		src_ready = false;
+ 	if (ctx->state == MFCINST_RUNNING && ctx->src_queue_cnt == 0)
+ 		src_ready = false;
+ 	if (ctx->state == MFCINST_FINISHING && ctx->ref_queue_cnt == 0)
+@@ -2757,15 +2763,22 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
+ 	 * the middle of the stream. The instance stays usable; only a stop
+ 	 * after the drain leaves it finished.
+ 	 */
+-	enum s5p_mfc_inst_state prev = ctx->state;
++	enum s5p_mfc_inst_state prev;
++	bool wait = false;
+ 
++	/* The interrupt may end the frame, or start the next, at any time. */
++	spin_lock_irqsave(&dev->irqlock, flags);
++	prev = ctx->state;
+ 	if ((ctx->state == MFCINST_FINISHING ||
+ 		ctx->state == MFCINST_RUNNING) &&
+ 		dev->curr_ctx == ctx->num && dev->hw_lock) {
+ 		ctx->state = MFCINST_ABORT;
++		wait = true;
++	}
++	spin_unlock_irqrestore(&dev->irqlock, flags);
++	if (wait)
+ 		s5p_mfc_wait_for_done_ctx(ctx, S5P_MFC_R2H_CMD_FRAME_DONE_RET,
+ 					  0);
+-	}
+ 	if (prev == MFCINST_RUNNING || prev == MFCINST_HEAD_PRODUCED) {
+ 		ctx->state = prev;
+ 		/* The references are gone with the buffers: restart on an IDR. */

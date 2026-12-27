@@ -1,0 +1,104 @@
+From 63d615427995f2c2af7e8f719ba41fa185065d7e Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Sun, 22 Nov 2026 21:17:25 +0100
+Subject: [PATCH] wifi: ath10k: deliver RX_OFFLOAD_DELIVER_IND frames on SDIO
+
+After a WoW wakeup the firmware hands over the frame that woke the host,
+and the ones it received meanwhile, in an offload deliver indication
+(HTT_T2H_MSG_TYPE_RX_OFFLOAD_DELIVER_IND). ath10k only handled it inside
+the in-order indication of PCIe, so on SDIO the frames were dropped
+("htt event (17) not handled") and the data that woke the system came
+only with the next retransmission.
+
+Parse the high latency format (a header word with the msdu count, then
+for each msdu its descriptor and the native wifi frame) and pass the
+frames to mac80211.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/net/wireless/ath/ath10k/htt_rx.c | 64 ++++++++++++++++++++++++
+ 1 file changed, 64 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath10k/htt_rx.c b/drivers/net/wireless/ath/ath10k/htt_rx.c
+index ab2d373b4..ccce58f78 100644
+--- a/drivers/net/wireless/ath/ath10k/htt_rx.c
++++ b/drivers/net/wireless/ath/ath10k/htt_rx.c
+@@ -4072,6 +4072,66 @@ static void ath10k_htt_rx_sec_ind_handler(struct ath10k *ar,
+ 	spin_unlock_bh(&ar->data_lock);
+ }
+ 
++/* Frames the firmware received in WoW, among them the
++ * one that woke the host, come back in HTT_T2H_MSG_TYPE_RX_OFFLOAD_DELIVER_IND
++ * on high latency buses: header dword (msdu count in bits 16-31), then per
++ * msdu struct htt_rx_offload_msdu and the NWifi frame.
++ */
++static void ath10k_htt_rx_offload_deliver_hl(struct ath10k *ar,
++					     struct sk_buff *skb)
++{
++	const u8 *p = skb->data + 4;
++	const u8 *end = skb->data + skb->len;
++	int cnt = get_unaligned_le32(skb->data) >> 16;
++
++	while (cnt-- > 0 && p + sizeof(struct htt_rx_offload_msdu) <= end) {
++		const struct htt_rx_offload_msdu *rx = (const void *)p;
++		u16 len = get_unaligned_le16(&rx->msdu_len);
++		struct ieee80211_rx_status *status;
++		struct ieee80211_hdr *hdr;
++		struct sk_buff *msdu;
++		u8 tid = rx->tid;
++
++		p += sizeof(*rx);
++		if (len < sizeof(struct ieee80211_hdr_3addr) || p + len > end) {
++			ath10k_warn(ar, "offload deliver: bad msdu len %u\n", len);
++			return;
++		}
++
++		msdu = dev_alloc_skb(len + IEEE80211_QOS_CTL_LEN + 8);
++		if (!msdu)
++			return;
++		skb_reserve(msdu, IEEE80211_QOS_CTL_LEN + 4);
++		skb_put_data(msdu, p, len);
++		p += len;
++
++		status = IEEE80211_SKB_RXCB(msdu);
++		memset(status, 0, sizeof(*status));
++		status->flag |= RX_FLAG_NO_SIGNAL_VAL;
++		ath10k_htt_rx_h_rx_offload_prot(status, msdu);
++		ath10k_htt_rx_h_channel(ar, status, NULL, rx->vdev_id);
++
++		hdr = (struct ieee80211_hdr *)msdu->data;
++		if (ieee80211_is_data(hdr->frame_control) &&
++		    !ieee80211_is_data_qos(hdr->frame_control) &&
++		    tid < IEEE80211_NUM_TIDS) {
++			u8 off = ieee80211_hdrlen(hdr->frame_control);
++			__le16 qos = cpu_to_le16(tid);
++
++			hdr->frame_control |= cpu_to_le16(IEEE80211_STYPE_QOS_DATA);
++			skb_push(msdu, IEEE80211_QOS_CTL_LEN);
++			memmove(msdu->data, msdu->data + IEEE80211_QOS_CTL_LEN, off);
++			memcpy(msdu->data + off, &qos, IEEE80211_QOS_CTL_LEN);
++		}
++
++		ath10k_dbg(ar, ATH10K_DBG_HTT, "htt rx offload deliver len %u tid %u\n",
++			   len, tid);
++		local_bh_disable();
++		ieee80211_rx(ar->hw, msdu);
++		local_bh_enable();
++	}
++}
++
+ bool ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct sk_buff *skb)
+ {
+ 	struct ath10k_htt *htt = &ar->htt;
+@@ -4289,6 +4349,10 @@ bool ath10k_htt_t2h_msg_handler(struct ath10k *ar, struct sk_buff *skb)
+ 	case HTT_T2H_MSG_TYPE_PEER_STATS:
+ 		ath10k_htt_fetch_peer_stats(ar, skb);
+ 		break;
++	case HTT_T2H_MSG_TYPE_RX_OFFLOAD_DELIVER_IND:
++		if (ar->bus_param.dev_type == ATH10K_DEV_TYPE_HL)
++			ath10k_htt_rx_offload_deliver_hl(ar, skb);
++		break;
+ 	case HTT_T2H_MSG_TYPE_EN_STATS:
+ 	default:
+ 		ath10k_warn(ar, "htt event (%d) not handled\n",

@@ -1,0 +1,124 @@
+From f9a7eaf6f2d56ea9aca2ff8be11d7605889a16e9 Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Sun, 22 Nov 2026 21:17:25 +0100
+Subject: [PATCH] wifi: ath10k: sdio: wake the system from the host-wake line
+
+When the device tree gives a host-wake interrupt, request it and arm it
+as a wakeup interrupt during suspend only: while awake the firmware also
+toggles the line, several times a second. The armed interrupt wakes the
+system by itself and the data comes in band after the resume, so the
+handler does nothing; reporting a wakeup event from it aborted every
+suspend, as the edge latched while awake arrives when it is enabled.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/net/wireless/ath/ath10k/sdio.c | 53 ++++++++++++++++++++++++++
+ drivers/net/wireless/ath/ath10k/sdio.h |  4 ++
+ 2 files changed, 57 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath10k/sdio.c b/drivers/net/wireless/ath/ath10k/sdio.c
+index ae933c290..8a9e79f55 100644
+--- a/drivers/net/wireless/ath/ath10k/sdio.c
++++ b/drivers/net/wireless/ath/ath10k/sdio.c
+@@ -15,6 +15,8 @@
+ #include <linux/mmc/sdio.h>
+ #include <linux/mmc/sd.h>
+ #include <linux/bitfield.h>
++#include <linux/interrupt.h>
++#include <linux/of_irq.h>
+ #include "core.h"
+ #include "bmi.h"
+ #include "debug.h"
+@@ -2172,11 +2174,27 @@ static int ath10k_sdio_pm_suspend(struct device *device)
+ 		return ret;
+ 	}
+ 
++	/* the line is active all the time while awake: only during suspend */
++	if (ar_sdio->host_wake_irq && ar->hw->wiphy->wowlan_config) {
++		enable_irq(ar_sdio->host_wake_irq);
++		enable_irq_wake(ar_sdio->host_wake_irq);
++		ar_sdio->host_wake_armed = true;
++	}
++
+ 	return ret;
+ }
+ 
+ static int ath10k_sdio_pm_resume(struct device *device)
+ {
++	struct sdio_func *func = dev_to_sdio_func(device);
++	struct ath10k_sdio *ar_sdio = sdio_get_drvdata(func);
++
++	if (ar_sdio->host_wake_armed) {
++		disable_irq_wake(ar_sdio->host_wake_irq);
++		disable_irq_nosync(ar_sdio->host_wake_irq);
++		ar_sdio->host_wake_armed = false;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -2522,6 +2540,39 @@ void ath10k_sdio_fw_crashed_dump(struct ath10k *ar)
+ 	ath10k_core_start_recovery(ar);
+ }
+ 
++/*
++ * The firmware of some boards signals a wakeup on a separate line rather
++ * than through the SDIO interrupt. Armed as a wakeup interrupt it wakes the
++ * system by itself, and the data then comes in band after the resume: the
++ * handler has nothing to do. It must not report a wakeup event either: the
++ * edge latched while the host was awake arrives as soon as the interrupt is
++ * enabled at suspend, and would abort every suspend.
++ */
++static irqreturn_t ath10k_sdio_host_wake_irq(int irq, void *data)
++{
++	return IRQ_HANDLED;
++}
++
++static void ath10k_sdio_host_wake_init(struct ath10k *ar)
++{
++	struct ath10k_sdio *ar_sdio = ath10k_sdio_priv(ar);
++	struct device *dev = &ar_sdio->func->dev;
++	int irq, ret;
++
++	irq = of_irq_get_byname(dev->of_node, "host-wake");
++	if (irq <= 0)
++		return;
++
++	ret = devm_request_irq(dev, irq, ath10k_sdio_host_wake_irq,
++			       IRQF_NO_AUTOEN, "ath10k-host-wake", ar_sdio);
++	if (ret) {
++		ath10k_warn(ar, "failed to request host wake irq: %d\n", ret);
++		return;
++	}
++
++	ar_sdio->host_wake_irq = irq;
++}
++
+ static int ath10k_sdio_probe(struct sdio_func *func,
+ 			     const struct sdio_device_id *id)
+ {
+@@ -2640,6 +2691,8 @@ static int ath10k_sdio_probe(struct sdio_func *func,
+ 
+ 	timer_setup(&ar_sdio->sleep_timer, ath10k_sdio_sleep_timer_handler, 0);
+ 
++	ath10k_sdio_host_wake_init(ar);
++
+ 	return 0;
+ 
+ err_free_wq:
+diff --git a/drivers/net/wireless/ath/ath10k/sdio.h b/drivers/net/wireless/ath/ath10k/sdio.h
+index b6ac92762..db2c97757 100644
+--- a/drivers/net/wireless/ath/ath10k/sdio.h
++++ b/drivers/net/wireless/ath/ath10k/sdio.h
+@@ -182,6 +182,10 @@ struct ath10k_mbox_info {
+ };
+ 
+ struct ath10k_sdio {
++	/* separate wakeup line of the firmware, from the device tree */
++	int host_wake_irq;
++	bool host_wake_armed;
++
+ 	struct sdio_func *func;
+ 
+ 	struct ath10k_mbox_info mbox_info;

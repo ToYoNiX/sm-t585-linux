@@ -1,0 +1,40 @@
+From 0ac7155b349b3218d34aec7194021ce71456dad1 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Sun, 27 Dec 2026 03:50:00 +0200
+Subject: [PATCH] loader: start without Android's super partition
+
+Linux boots on the factory partition table, which has no "super".
+---
+ loader.c | 12 +-----------
+ 1 file changed, 1 insertion(+), 11 deletions(-)
+
+diff --git a/loader.c b/loader.c
+index b8b0628..87a6554 100644
+--- a/loader.c
++++ b/loader.c
+@@ -37,10 +37,7 @@
+  * A bad payload, or a BOOT image without a usable ramdisk in its header,
+  * sends a BOOT image to the recovery and stops a RECOVERY one; with an
+  * unreadable payload the image is told apart by INFORM3, so a broken
+- * RECOVERY stops instead of restarting itself. A partition table
+- * without "super" (the factory table, or BOOT and RECOVERY flashed over
+- * stock firmware) also goes to the recovery: Android cannot start there,
+- * and the recovery installs it.
++ * RECOVERY stops instead of restarting itself.
+  */
+ 
+ #include <libfdt.h>
+@@ -411,13 +408,6 @@ void __attribute__((noreturn)) loader_main(const void *sboot_fdt)
+ 
+ 	mmu_enable();
+ 
+-	if (!(p->flags & PAYLOAD_RECOVERY)) {
+-		unsigned long first, count;
+-
+-		if (gpt_find("super", &first, &count) == -2)
+-			fail(p);
+-	}
+-
+ 	n = lz4_legacy_decompress(base + p->kernel_off, p->kernel_size,
+ 				  (void *)KERNEL_ADDR, KERNEL_MAX);
+ 	/* the arm64 Image header: image_size covers the BSS too */

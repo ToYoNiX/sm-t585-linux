@@ -1,0 +1,91 @@
+From 85eb9b3d6c8b00766b3e7a81b1884bfffdc05beb Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 10:29:08 +0100
+Subject: [PATCH] media: s5p-mfc: use the H.264 profile numbers of MFC v6 and
+ newer
+
+The encoder control V4L2_CID_MPEG_VIDEO_H264_PROFILE is translated to
+the numbers of MFC v5: main 0, high 1, baseline 2. The firmware of newer
+versions counts baseline 0, main 1, high 2, constrained baseline 3, as
+the UHD case in s5p_mfc_set_enc_params_h264() already assumes. So an
+application that asks for main gets baseline, high gives main, and
+baseline gives high, which a decoder for baseline cannot play.
+
+Found on an Exynos 7870 (MFC v10.10): the profile_idc of the SPS was the
+wrong one with each of the three values.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ drivers/media/platform/samsung/s5p-mfc/regs-mfc-v6.h  |  6 ++++++
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c  | 11 +++++++----
+ .../media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c   |  4 ++--
+ 3 files changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v6.h b/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v6.h
+index 075a58b50..f8d0b57e8 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v6.h
++++ b/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v6.h
+@@ -69,6 +69,12 @@
+ #define S5P_FIMV_R2H_CMD_ENC_BUFFER_FUL_RET_V6	16
+ #define S5P_FIMV_R2H_CMD_ERR_RET_V6		32
+ 
++/* H.264 profiles in E_PICTURE_PROFILE: other numbers than those of MFC v5 */
++#define S5P_FIMV_ENC_PROFILE_H264_BASELINE_V6	0
++#define S5P_FIMV_ENC_PROFILE_H264_MAIN_V6	1
++#define S5P_FIMV_ENC_PROFILE_H264_HIGH_V6	2
++#define S5P_FIMV_ENC_PROFILE_H264_CONSTRAINED_BASELINE_V6	3
++
+ #define S5P_FIMV_MFC_BUS_RESET_CTRL            0x7110
+ #define S5P_FIMV_FW_VERSION_V6			0xf000
+ 
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+index 2cea36d58..e1d3a2d23 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+@@ -1954,21 +1954,24 @@ static int s5p_mfc_enc_s_ctrl(struct v4l2_ctrl *ctrl)
+ 	case V4L2_CID_MPEG_VIDEO_H264_PROFILE:
+ 		switch (ctrl->val) {
+ 		case V4L2_MPEG_VIDEO_H264_PROFILE_MAIN:
+-			p->codec.h264.profile =
++			p->codec.h264.profile = IS_MFCV6_PLUS(dev) ?
++					S5P_FIMV_ENC_PROFILE_H264_MAIN_V6 :
+ 					S5P_FIMV_ENC_PROFILE_H264_MAIN;
+ 			break;
+ 		case V4L2_MPEG_VIDEO_H264_PROFILE_HIGH:
+-			p->codec.h264.profile =
++			p->codec.h264.profile = IS_MFCV6_PLUS(dev) ?
++					S5P_FIMV_ENC_PROFILE_H264_HIGH_V6 :
+ 					S5P_FIMV_ENC_PROFILE_H264_HIGH;
+ 			break;
+ 		case V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE:
+-			p->codec.h264.profile =
++			p->codec.h264.profile = IS_MFCV6_PLUS(dev) ?
++				S5P_FIMV_ENC_PROFILE_H264_BASELINE_V6 :
+ 				S5P_FIMV_ENC_PROFILE_H264_BASELINE;
+ 			break;
+ 		case V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE:
+ 			if (IS_MFCV6_PLUS(dev))
+ 				p->codec.h264.profile =
+-				S5P_FIMV_ENC_PROFILE_H264_CONSTRAINED_BASELINE;
++				S5P_FIMV_ENC_PROFILE_H264_CONSTRAINED_BASELINE_V6;
+ 			else
+ 				ret = -EINVAL;
+ 			break;
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+index 0af09523e..dca02dcde 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+@@ -1127,9 +1127,9 @@ static int s5p_mfc_set_enc_params_h264(struct s5p_mfc_ctx *ctx)
+ 			mfc_debug(2, "Set Level 5.1 for UHD\n");
+ 			p_h264->level = 51;
+ 		}
+-		if (p_h264->profile != 0x2) {
++		if (p_h264->profile != S5P_FIMV_ENC_PROFILE_H264_HIGH_V6) {
+ 			mfc_debug(2, "Set High profile for UHD\n");
+-			p_h264->profile = 0x2;
++			p_h264->profile = S5P_FIMV_ENC_PROFILE_H264_HIGH_V6;
+ 		}
+ 	}
+ 

@@ -1,0 +1,80 @@
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ hashFiles('kernel.conf', 'patches/**', 'configs/**', 'flake.lock') }}
+          restore-keys: ccache-
+      - run: nix develop -c scripts/fetch-kernel.sh "$RUNNER_TEMP/linux"
+      - run: nix develop -c scripts/build-kernel.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel"
+      - run: nix develop -c scripts/build-boot.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel" out/boot.img
+      - run: tar -C "$RUNNER_TEMP/kernel" -cf out/modroot.tar modroot
+      - uses: actions/upload-artifact@v7
+        with:
+          name: boot
+          path: out/boot.img
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: modules
+          path: out/modroot.tar
+
+  rootfs:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [console, gnome, kde]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: modules
+          path: out
+      - run: tar -C out -xf out/modroot.tar
+      - run: FRESH=1 scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
+      - run: zstd -T0 -10 --rm out/rootfs-${{ matrix.variant }}.img
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rootfs-${{ matrix.variant }}
+          path: out/rootfs-${{ matrix.variant }}.img.zst
+          compression-level: 0
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [kernel, rootfs]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - run: rm out/modroot.tar && cd out && sha256sum * > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

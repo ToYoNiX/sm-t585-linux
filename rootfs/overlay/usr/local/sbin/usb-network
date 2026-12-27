@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+modprobe -q libcomposite || true
+g=/sys/kernel/config/usb_gadget/t585
+[ -d $g ] && exit 0
+mkdir -p $g/strings/0x409 $g/configs/c.1 $g/functions/ncm.usb0
+echo 0x1d6b > $g/idVendor
+echo 0x0104 > $g/idProduct
+echo "SM-T585" > $g/strings/0x409/product
+# The same addresses on every boot, so the PC knows the tablet again
+id=$(cat /proc/device-tree/serial-number /etc/machine-id 2>/dev/null | md5sum | sed 's/\(..\)\(..\)\(..\)\(..\).*/\1:\2:\3:\4/')
+echo "02:$id:01" > $g/functions/ncm.usb0/dev_addr
+echo "02:$id:02" > $g/functions/ncm.usb0/host_addr
+ln -s $g/functions/ncm.usb0 $g/configs/c.1/
+ls /sys/class/udc | head -n 1 > $g/UDC

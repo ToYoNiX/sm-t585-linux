@@ -1,0 +1,60 @@
+From cb0377c3ab25858560aab3b3e9b5318136308ff6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20=C5=A0trobl?= <recordyletsplays@gmail.com>
+Date: Sun, 15 Nov 2026 14:59:31 +0100
+Subject: [PATCH] arm64: dts: exynos7870: Add the modem and its mailbox
+
+Add the mailbox between the application processor and the integrated
+modem, and the modem itself with its interrupts, mailbox channels and
+the devices it makes frequency requests to. Both are disabled: the
+modem needs the memory regions that the board's bootloader assigned to
+it.
+
+[ElDavo: leave out the links to the bus frequency drivers, which this tree
+ does not have]
+---
+ arch/arm64/boot/dts/exynos/exynos7870.dtsi | 25 ++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870.dtsi b/arch/arm64/boot/dts/exynos/exynos7870.dtsi
+index 33168a93c..21ece5517 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos7870.dtsi
+@@ -27,6 +27,21 @@ aliases {
+ 		pinctrl7 = &pinctrl_touch;
+ 	};
+ 
++	/* The memory regions of the modem depend on the board's bootloader. */
++	modem: modem {
++		compatible = "samsung,exynos7870-modem";
++		interrupts = <GIC_SPI 18 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 479 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "fail", "watchdog";
++		mboxes = <&mbox_cp 0>, <&mbox_cp 2>, <&mbox_cp 3>,
++			 <&mbox_cp 4>, <&mbox_cp 5>, <&mbox_cp 6>,
++			 <&mbox_cp 7>;
++		mbox-names = "msg", "status", "perf", "active", "perf-cpu",
++			     "perf-mif", "perf-int";
++		samsung,syscon-phandle = <&pmu_system_controller>;
++		status = "disabled";
++	};
++
+ 	cpus {
+ 		#address-cells = <1>;
+ 		#size-cells = <0>;
+@@ -427,6 +442,16 @@ gic: interrupt-controller@104e1000 {
+ 			#interrupt-cells = <3>;
+ 		};
+ 
++		mbox_cp: mailbox@10500000 {
++			compatible = "samsung,exynos7870-mbox";
++			reg = <0x10500000 0x180>;
++			interrupts = <GIC_SPI 369 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_mif CLK_GOUT_MIF_MAILBOX_CP_PCLK>;
++			clock-names = "pclk";
++			#mbox-cells = <1>;
++			status = "disabled";
++		};
++
+ 		hsi2c0: i2c@10510000 {
+ 			compatible = "samsung,exynos7870-hsi2c",
+ 				     "samsung,exynos7-hsi2c";

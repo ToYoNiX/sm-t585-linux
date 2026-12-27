@@ -1,0 +1,26 @@
+From ad2b3a7bcafd663773d4885c1028c181d4b1c74d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20=C5=A0trobl?= <recordyletsplays@gmail.com>
+Date: Sun, 15 Nov 2026 14:59:11 +0100
+Subject: [PATCH] dt-bindings: clock: samsung,exynos7870-cmu: Add the modem
+ mailbox clock
+
+CMU_MIF gates the APB clock of the mailbox between the application
+processor and the modem. Add an ID for it.
+---
+ include/dt-bindings/clock/samsung,exynos7870-cmu.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/include/dt-bindings/clock/samsung,exynos7870-cmu.h b/include/dt-bindings/clock/samsung,exynos7870-cmu.h
+index bfe10b3bd..b0b8d7659 100644
+--- a/include/dt-bindings/clock/samsung,exynos7870-cmu.h
++++ b/include/dt-bindings/clock/samsung,exynos7870-cmu.h
+@@ -143,7 +143,8 @@
+ #define CLK_DOUT_MIF_CMU_CPUCL1_SWITCH			130
+ #define CLK_GOUT_MIF_CMU_CPUCL0_SWITCH			131
+ #define CLK_GOUT_MIF_CMU_CPUCL1_SWITCH			132
+-#define MIF_NR_CLK					133
++#define CLK_GOUT_MIF_MAILBOX_CP_PCLK			133
++#define MIF_NR_CLK					134
+ 
+ /* CMU_CPUCL0 */
+ #define CLK_CLUSTER0_SCLK			1

@@ -1,0 +1,34 @@
+From 902b681a5d92c07a998f8de067efc0d747d7dc9f Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 10:29:08 +0100
+Subject: [PATCH] media: s5p-mfc: do not overwrite the VP8 rate control with
+ the frame rate
+
+s5p_mfc_set_enc_params_vp8() builds the value for E_RC_CONFIG in "reg",
+uses the same variable for the frame rate, and then adds the QP and
+writes it to E_RC_CONFIG. So as soon as a frame rate is set, the enable
+bits of the rate control are lost and the register holds the frame rate
+instead: on an Exynos 7870 the encoder then uses the finest quantiser
+for all pictures, 5 Mbit/s where 0.5 were asked for.
+
+Read the register again before adding the QP.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+index dca02dcde..d7c985476 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+@@ -1588,6 +1588,7 @@ static int s5p_mfc_set_enc_params_vp8(struct s5p_mfc_ctx *ctx)
+ 	}
+ 
+ 	/* frame QP */
++	reg = readl(mfc_regs->e_rc_config);
+ 	reg &= ~(0x7F);
+ 	reg |= p_vp8->rc_frame_qp & 0x7F;
+ 	writel(reg, mfc_regs->e_rc_config);

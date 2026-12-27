@@ -1,0 +1,75 @@
+From 66c185ac4eabdf468a346965027605a65abd76fa Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Thu, 19 Nov 2026 19:05:50 +0100
+Subject: [PATCH] mmc: dw_mmc-exynos: no card read threshold in HS400 on
+ Exynos7870
+
+With the card read threshold enabled, the controller starts a block
+only when the FIFO has room for all of it, and stops the card clock
+until then. dw_mmc enables it in HS400 as well as in HS200; the vendor
+kernel for Exynos7870 enables it only in HS200 and SDR104, and turns
+it off in HS400 and HS400 with enhanced strobe.
+
+On the SM-T580 in HS400 with enhanced strobe, with the threshold at
+512 bytes (the whole 64 x 64-bit FIFO), multiple-block reads time out
+(DRTO) whenever the DMA drains the FIFO more slowly: with the initial
+FIFOTH (burst of 8) every 512 KiB read failed, with the burst of 32
+dw_mci_adjust_fifoth() picks it worked on the development tablet. Some
+users of the same tablet report a slow eMMC; how close a unit is to
+the limit is not known in advance.
+
+Add a quirk that keeps the read threshold off in HS400, and set it for
+the Exynos7870 compatibles. Reads keep their speed: 256 MiB O_DIRECT
+reads ran at 178-191 MB/s in Android, as with the threshold.
+
+Link: https://github.com/alessandro-fontana/gtaxlwifi-lineageos/issues/8
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/mmc/host/dw_mmc-exynos.c | 2 ++
+ drivers/mmc/host/dw_mmc.c        | 5 +++++
+ drivers/mmc/host/dw_mmc.h        | 2 ++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/drivers/mmc/host/dw_mmc-exynos.c b/drivers/mmc/host/dw_mmc-exynos.c
+index 15d3e0663..db1282bb4 100644
+--- a/drivers/mmc/host/dw_mmc-exynos.c
++++ b/drivers/mmc/host/dw_mmc-exynos.c
+@@ -149,6 +149,8 @@ static int dw_mci_exynos_priv_init(struct dw_mci *host)
+ 		priv->ctrl_type == DW_MCI_TYPE_EXYNOS7870_SMU) {
+ 		/* Quirk needed for certain Exynos SoCs */
+ 		host->quirks |= DW_MMC_QUIRK_FIFO64_32;
++		/* As the vendor kernel: no card read threshold in HS400 */
++		host->quirks |= DW_MMC_QUIRK_NO_HS400_RD_THLD;
+ 		host->dma_threshold = 512;
+ 	}
+ 
+diff --git a/drivers/mmc/host/dw_mmc.c b/drivers/mmc/host/dw_mmc.c
+index 617f31e36..0a4a6b3ee 100644
+--- a/drivers/mmc/host/dw_mmc.c
++++ b/drivers/mmc/host/dw_mmc.c
+@@ -970,6 +970,11 @@ static void dw_mci_ctrl_thld(struct dw_mci *host, struct mmc_data *data)
+ 	    host->timing != MMC_TIMING_MMC_HS400)
+ 		goto disable;
+ 
++	if (enable == SDMMC_CARD_RD_THR_EN &&
++	    host->timing == MMC_TIMING_MMC_HS400 &&
++	    host->quirks & DW_MMC_QUIRK_NO_HS400_RD_THLD)
++		goto disable;
++
+ 	blksz_depth = blksz / (1 << host->data_shift);
+ 	fifo_depth = host->fifo_depth;
+ 
+diff --git a/drivers/mmc/host/dw_mmc.h b/drivers/mmc/host/dw_mmc.h
+index b7e38e0de..a9075f3ed 100644
+--- a/drivers/mmc/host/dw_mmc.h
++++ b/drivers/mmc/host/dw_mmc.h
+@@ -273,6 +273,8 @@ struct dw_mci_dma_ops {
+ #define DW_MMC_QUIRK_EXTENDED_TMOUT            BIT(0)
+ /* Force 32-bit access to the FIFO */
+ #define DW_MMC_QUIRK_FIFO64_32                 BIT(1)
++/* No card read threshold in HS400 */
++#define DW_MMC_QUIRK_NO_HS400_RD_THLD          BIT(2)
+ 
+ #define DW_MMC_240A		0x240a
+ #define DW_MMC_280A		0x280a

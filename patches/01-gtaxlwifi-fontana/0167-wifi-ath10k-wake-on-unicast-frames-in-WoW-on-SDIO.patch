@@ -1,0 +1,542 @@
+From 59f02f2360025f16a538f78218897a788bf85e92 Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Sun, 22 Nov 2026 21:17:25 +0100
+Subject: [PATCH] wifi: ath10k: wake on unicast frames in WoW on SDIO
+
+On SDIO only the "any" trigger is offered, and for a station it only
+armed the link events: no frame for the station could wake the host.
+With "any", add a pattern on the station address and arm pattern match,
+as the vendor driver does, without offering patterns to user space,
+which would make mac80211 tear down the Block Ack sessions that the
+firmware owns. Arm the other events of the vendor driver too, with its
+rate limit for IPv6 router advertisements.
+
+Let the firmware answer ARP requests and IPv6 neighbor solicitations for
+the station while the host sleeps, with the addresses of the interface,
+so that the network keeps it reachable without waking it.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ drivers/net/wireless/ath/ath10k/core.h    |   2 +
+ drivers/net/wireless/ath/ath10k/mac.c     |  42 ++++++
+ drivers/net/wireless/ath/ath10k/wmi-ops.h |  40 ++++++
+ drivers/net/wireless/ath/ath10k/wmi-tlv.c | 149 ++++++++++++++++++++++
+ drivers/net/wireless/ath/ath10k/wmi-tlv.h |  30 +++++
+ drivers/net/wireless/ath/ath10k/wmi.h     |   9 ++
+ drivers/net/wireless/ath/ath10k/wow.c     |  73 +++++++++++
+ drivers/net/wireless/ath/ath10k/wow.h     |   3 +
+ 8 files changed, 348 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath10k/core.h b/drivers/net/wireless/ath/ath10k/core.h
+index 255b15571..aab46e19d 100644
+--- a/drivers/net/wireless/ath/ath10k/core.h
++++ b/drivers/net/wireless/ath/ath10k/core.h
+@@ -651,6 +651,8 @@ struct ath10k_vif {
+ 		bool valid;
+ 		bool offloaded;
+ 	} rekey_data;
++
++	struct ath10k_ns_offload ns_offload;
+ };
+ 
+ struct ath10k_vif_iter {
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+index 7fd5de2fe..699d1395f 100644
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -11,6 +11,9 @@
+ #include <linux/export.h>
+ #include <net/cfg80211.h>
+ #include <net/mac80211.h>
++#include <net/addrconf.h>
++#include <net/if_inet6.h>
++#include <net/ipv6.h>
+ #include <linux/etherdevice.h>
+ #include <linux/acpi.h>
+ #include <linux/of.h>
+@@ -9483,6 +9486,42 @@ static int ath10k_mac_op_reset_tid_config(struct ieee80211_hw *hw,
+ 	return ret;
+ }
+ 
++#if IS_ENABLED(CONFIG_IPV6)
++/* The unicast link-local and global addresses for the NS offload in WoW */
++static void ath10k_mac_op_ipv6_changed(struct ieee80211_hw *hw,
++				       struct ieee80211_vif *vif,
++				       struct inet6_dev *idev)
++{
++	struct ath10k_vif *arvif = (void *)vif->drv_priv;
++	struct ath10k_ns_offload *ns = &arvif->ns_offload;
++	struct inet6_ifaddr *ifa6;
++	int n = 0, scope;
++
++	read_lock_bh(&idev->lock);
++	memset(ns, 0, sizeof(*ns));
++	list_for_each_entry(ifa6, &idev->addr_list, if_list) {
++		if (n >= ATH10K_NS_OFFLOAD_MAX)
++			break;
++		if (ifa6->flags & IFA_F_DADFAILED)
++			continue;
++		scope = ipv6_addr_src_scope(&ifa6->addr);
++		if (scope != IPV6_ADDR_SCOPE_LINKLOCAL &&
++		    scope != IPV6_ADDR_SCOPE_GLOBAL)
++			continue;
++		memcpy(ns->addr[n], ifa6->addr.s6_addr, 16);
++		/* solicited-node multicast address, ff02::1:ffXX:XXXX */
++		ns->solicited[n][0] = 0xff;
++		ns->solicited[n][1] = 0x02;
++		ns->solicited[n][11] = 0x01;
++		ns->solicited[n][12] = 0xff;
++		memcpy(&ns->solicited[n][13], &ifa6->addr.s6_addr[13], 3);
++		n++;
++	}
++	ns->count = n;
++	read_unlock_bh(&idev->lock);
++}
++#endif
++
+ static const struct ieee80211_ops ath10k_ops = {
+ 	.tx				= ath10k_mac_op_tx,
+ 	.wake_tx_queue			= ath10k_mac_op_wake_tx_queue,
+@@ -9540,6 +9579,9 @@ static const struct ieee80211_ops ath10k_ops = {
+ 	.sched_scan_start		= ath10k_sched_scan_start,
+ 	.sched_scan_stop		= ath10k_sched_scan_stop,
+ #endif
++#if IS_ENABLED(CONFIG_IPV6)
++	.ipv6_addr_change		= ath10k_mac_op_ipv6_changed,
++#endif
+ #ifdef CONFIG_MAC80211_DEBUGFS
+ 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
+ #endif
+diff --git a/drivers/net/wireless/ath/ath10k/wmi-ops.h b/drivers/net/wireless/ath/ath10k/wmi-ops.h
+index 6aca2f064..79dcd7d9f 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi-ops.h
++++ b/drivers/net/wireless/ath/ath10k/wmi-ops.h
+@@ -190,6 +190,12 @@ struct wmi_ops {
+ 	struct sk_buff *(*gen_gtk_offload)(struct ath10k *ar, u32 vdev_id,
+ 					   u32 flags, const u8 *kek,
+ 					   const u8 *kck, u64 replay_ctr);
++	struct sk_buff *(*gen_wow_add_ra_filter)(struct ath10k *ar, u32 vdev_id,
++						 u32 interval);
++	struct sk_buff *(*gen_arp_ns_offload)(struct ath10k *ar, u32 vdev_id,
++					      const __be32 *ipv4, int n_ipv4,
++					      const struct ath10k_ns_offload *ns,
++					      const u8 *mac);
+ 	struct sk_buff *(*gen_update_fw_tdls_state)(struct ath10k *ar,
+ 						    u32 vdev_id,
+ 						    enum wmi_tdls_state state);
+@@ -1465,6 +1471,40 @@ ath10k_wmi_gtk_offload(struct ath10k *ar, u32 vdev_id, u32 flags,
+ 	return ath10k_wmi_cmd_send(ar, skb, cmd_id);
+ }
+ 
++static inline int
++ath10k_wmi_wow_add_ra_filter(struct ath10k *ar, u32 vdev_id, u32 interval)
++{
++	struct sk_buff *skb;
++
++	if (!ar->wmi.ops->gen_wow_add_ra_filter)
++		return -EOPNOTSUPP;
++
++	skb = ar->wmi.ops->gen_wow_add_ra_filter(ar, vdev_id, interval);
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++
++	return ath10k_wmi_cmd_send(ar, skb,
++				   ar->wmi.cmd->wow_add_wake_pattern_cmdid);
++}
++
++static inline int
++ath10k_wmi_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
++			  const __be32 *ipv4, int n_ipv4,
++			  const struct ath10k_ns_offload *ns, const u8 *mac)
++{
++	struct sk_buff *skb;
++
++	if (!ar->wmi.ops->gen_arp_ns_offload)
++		return -EOPNOTSUPP;
++
++	skb = ar->wmi.ops->gen_arp_ns_offload(ar, vdev_id, ipv4, n_ipv4, ns, mac);
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++
++	return ath10k_wmi_cmd_send(ar, skb,
++				   ar->wmi.cmd->set_arp_ns_offload_cmdid);
++}
++
+ static inline int
+ ath10k_wmi_wow_del_pattern(struct ath10k *ar, u32 vdev_id, u32 pattern_id)
+ {
+diff --git a/drivers/net/wireless/ath/ath10k/wmi-tlv.c b/drivers/net/wireless/ath/ath10k/wmi-tlv.c
+index 631365b03..7a5bfb5d0 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi-tlv.c
++++ b/drivers/net/wireless/ath/ath10k/wmi-tlv.c
+@@ -3849,6 +3849,101 @@ ath10k_wmi_tlv_op_gen_gtk_offload(struct ath10k *ar, u32 vdev_id, u32 flags,
+ 	return skb;
+ }
+ 
++/* Like wma_add_arp_ns_offload() of the vendor driver: the firmware answers
++ * ARP requests and IPv6 neighbor solicitations for these addresses while
++ * the host sleeps.
++ */
++static void ath10k_wmi_tlv_fill_ns(void **ptr, const struct ath10k_ns_offload *ns,
++				   const u8 *mac, int first, int n)
++{
++	struct wmi_tlv_ns_offload_tuple *tuple;
++	struct wmi_tlv *tlv;
++	int i;
++
++	for (i = first; i < first + n; i++) {
++		tlv = *ptr;
++		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_NS_OFFLOAD_TUPLE);
++		tlv->len = __cpu_to_le16(sizeof(*tuple));
++		tuple = (void *)tlv->value;
++		if (ns && i < ns->count) {
++			tuple->flags = __cpu_to_le32(WMI_TLV_NS_OFFLOAD_FLAGS_VALID |
++						     WMI_TLV_NS_OFFLOAD_FLAGS_MAC_VALID);
++			memcpy(tuple->target_ipaddr[0], ns->addr[i], 16);
++			memcpy(tuple->solicitation_ipaddr, ns->solicited[i], 16);
++			ether_addr_copy(tuple->target_mac.addr, mac);
++		}
++		*ptr += sizeof(*tlv) + sizeof(*tuple);
++	}
++}
++
++static struct sk_buff *
++ath10k_wmi_tlv_op_gen_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
++				     const __be32 *ipv4, int n_ipv4,
++				     const struct ath10k_ns_offload *ns,
++				     const u8 *mac)
++{
++	struct wmi_tlv_arp_ns_offload_cmd *cmd;
++	struct wmi_tlv_arp_offload_tuple *arp;
++	struct wmi_tlv *tlv;
++	struct sk_buff *skb;
++	size_t ns_len, arp_len;
++	int i, n_ext = 0;
++	void *ptr;
++
++	if (ns && ns->count > WMI_TLV_MAX_NS_OFFLOADS)
++		n_ext = ns->count - WMI_TLV_MAX_NS_OFFLOADS;
++
++	ns_len = sizeof(*tlv) + sizeof(struct wmi_tlv_ns_offload_tuple);
++	arp_len = sizeof(*tlv) + sizeof(*arp);
++	skb = ath10k_wmi_alloc_skb(ar, sizeof(*tlv) + sizeof(*cmd) +
++				   sizeof(*tlv) + WMI_TLV_MAX_NS_OFFLOADS * ns_len +
++				   sizeof(*tlv) + WMI_TLV_MAX_ARP_OFFLOADS * arp_len +
++				   sizeof(*tlv) + n_ext * ns_len);
++	if (!skb)
++		return ERR_PTR(-ENOMEM);
++
++	ptr = skb->data;
++	tlv = ptr;
++	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_SET_ARP_NS_OFFLOAD_CMD);
++	tlv->len = __cpu_to_le16(sizeof(*cmd));
++	cmd = (void *)tlv->value;
++	cmd->vdev_id = __cpu_to_le32(vdev_id);
++	cmd->num_ns_ext_tuples = __cpu_to_le32(n_ext);
++	ptr += sizeof(*tlv) + sizeof(*cmd);
++
++	tlv = ptr;
++	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
++	tlv->len = __cpu_to_le16(WMI_TLV_MAX_NS_OFFLOADS * ns_len);
++	ptr += sizeof(*tlv);
++	ath10k_wmi_tlv_fill_ns(&ptr, ns, mac, 0, WMI_TLV_MAX_NS_OFFLOADS);
++
++	tlv = ptr;
++	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
++	tlv->len = __cpu_to_le16(WMI_TLV_MAX_ARP_OFFLOADS * arp_len);
++	ptr += sizeof(*tlv);
++	for (i = 0; i < WMI_TLV_MAX_ARP_OFFLOADS; i++) {
++		tlv = ptr;
++		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_ARP_OFFLOAD_TUPLE);
++		tlv->len = __cpu_to_le16(sizeof(*arp));
++		arp = (void *)tlv->value;
++		if (i < n_ipv4) {
++			arp->flags = __cpu_to_le32(WMI_TLV_ARP_OFFLOAD_FLAGS_VALID);
++			memcpy(arp->target_ipaddr, &ipv4[i], 4);
++		}
++		ptr += arp_len;
++	}
++
++	tlv = ptr;
++	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
++	tlv->len = __cpu_to_le16(n_ext * ns_len);
++	ptr += sizeof(*tlv);
++	ath10k_wmi_tlv_fill_ns(&ptr, ns, mac, WMI_TLV_MAX_NS_OFFLOADS, n_ext);
++
++	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv arp ns offload vdev %u ipv4 %d ipv6 %d\n",
++		   vdev_id, n_ipv4, ns ? ns->count : 0);
++	return skb;
++}
++
+ static struct sk_buff *
+ ath10k_wmi_tlv_op_gen_wow_add_pattern(struct ath10k *ar, u32 vdev_id,
+ 				      u32 pattern_id, const u8 *pattern,
+@@ -3949,6 +4044,58 @@ ath10k_wmi_tlv_op_gen_wow_add_pattern(struct ath10k *ar, u32 vdev_id,
+ 	return skb;
+ }
+ 
++/* Like wma_wow_sta_ra_filter(): rate limit for the IPv6 router
++ * advertisements that wake the host (gRAFilterEnable, gRArateLimitInterval)
++ */
++static struct sk_buff *
++ath10k_wmi_tlv_op_gen_wow_add_ra_filter(struct ath10k *ar, u32 vdev_id,
++					u32 interval)
++{
++	struct wmi_tlv_wow_add_pattern_cmd *cmd;
++	struct wmi_tlv *tlv;
++	struct sk_buff *skb;
++	void *ptr;
++	int i;
++
++	skb = ath10k_wmi_alloc_skb(ar, sizeof(*tlv) + sizeof(*cmd) +
++				   6 * sizeof(*tlv) + sizeof(u32));
++	if (!skb)
++		return ERR_PTR(-ENOMEM);
++
++	ptr = skb->data;
++	tlv = ptr;
++	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_WOW_ADD_PATTERN_CMD);
++	tlv->len = __cpu_to_le16(sizeof(*cmd));
++	cmd = (void *)tlv->value;
++	cmd->vdev_id = __cpu_to_le32(vdev_id);
++	cmd->pattern_id = 0;
++	cmd->pattern_type = __cpu_to_le32(WOW_IPV6_RA_PATTERN);
++	ptr += sizeof(*tlv) + sizeof(*cmd);
++
++	/* bitmap, ipv4 sync, ipv6 sync, magic: empty */
++	for (i = 0; i < 4; i++) {
++		tlv = ptr;
++		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
++		tlv->len = 0;
++		ptr += sizeof(*tlv);
++	}
++
++	/* pattern info timeout: empty */
++	tlv = ptr;
++	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_UINT32);
++	tlv->len = 0;
++	ptr += sizeof(*tlv);
++
++	tlv = ptr;
++	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_UINT32);
++	tlv->len = __cpu_to_le16(sizeof(u32));
++	*(__le32 *)tlv->value = __cpu_to_le32(interval);
++
++	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv wow ra filter vdev %u interval %u\n",
++		   vdev_id, interval);
++	return skb;
++}
++
+ static struct sk_buff *
+ ath10k_wmi_tlv_op_gen_wow_del_pattern(struct ath10k *ar, u32 vdev_id,
+ 				      u32 pattern_id)
+@@ -4721,6 +4868,8 @@ static const struct wmi_ops wmi_tlv_ops = {
+ 	.gen_wow_host_wakeup_ind = ath10k_wmi_tlv_gen_wow_host_wakeup_ind,
+ 	.gen_wow_add_pattern = ath10k_wmi_tlv_op_gen_wow_add_pattern,
+ 	.gen_gtk_offload = ath10k_wmi_tlv_op_gen_gtk_offload,
++	.gen_arp_ns_offload = ath10k_wmi_tlv_op_gen_arp_ns_offload,
++	.gen_wow_add_ra_filter = ath10k_wmi_tlv_op_gen_wow_add_ra_filter,
+ 	.gen_wow_del_pattern = ath10k_wmi_tlv_op_gen_wow_del_pattern,
+ 	.gen_wow_config_pno = ath10k_wmi_tlv_op_gen_config_pno,
+ 	.gen_update_fw_tdls_state = ath10k_wmi_tlv_op_gen_update_fw_tdls_state,
+diff --git a/drivers/net/wireless/ath/ath10k/wmi-tlv.h b/drivers/net/wireless/ath/ath10k/wmi-tlv.h
+index 53d38ba52..7664e815b 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi-tlv.h
++++ b/drivers/net/wireless/ath/ath10k/wmi-tlv.h
+@@ -2427,6 +2427,36 @@ struct wmi_tlv_gtk_offload_cmd {
+ 	__le64 replay_ctr;
+ } __packed;
+ 
++#define WMI_TLV_MAX_NS_OFFLOADS		2
++#define WMI_TLV_MAX_ARP_OFFLOADS	2
++#define WMI_TLV_ARP_OFFLOAD_FLAGS_VALID	BIT(0)
++#define WMI_TLV_NS_OFFLOAD_FLAGS_VALID		BIT(0)
++#define WMI_TLV_NS_OFFLOAD_FLAGS_MAC_VALID	BIT(1)
++
++/* Followed by arrays of WMI_TLV_MAX_NS_OFFLOADS NS tuples,
++ * WMI_TLV_MAX_ARP_OFFLOADS ARP tuples and num_ns_ext_tuples NS tuples
++ */
++struct wmi_tlv_arp_ns_offload_cmd {
++	__le32 flags;
++	__le32 vdev_id;
++	__le32 num_ns_ext_tuples;
++} __packed;
++
++struct wmi_tlv_arp_offload_tuple {
++	__le32 flags;
++	u8 target_ipaddr[4];
++	u8 remote_ipaddr[4];
++	struct wmi_mac_addr target_mac;
++} __packed;
++
++struct wmi_tlv_ns_offload_tuple {
++	__le32 flags;
++	u8 target_ipaddr[2][16];
++	u8 solicitation_ipaddr[16];
++	u8 remote_ipaddr[16];
++	struct wmi_mac_addr target_mac;
++} __packed;
++
+ /* Followed by the IGTK, which this driver does not use */
+ struct wmi_tlv_gtk_offload_status_ev {
+ 	__le32 vdev_id;
+diff --git a/drivers/net/wireless/ath/ath10k/wmi.h b/drivers/net/wireless/ath/ath10k/wmi.h
+index 109ceefa2..122bde426 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi.h
++++ b/drivers/net/wireless/ath/ath10k/wmi.h
+@@ -848,6 +848,15 @@ static inline void wmi_10_4_svc_map(const __le32 *in, unsigned long *out,
+ #undef SVCMAP
+ 
+ /* 2 word representation of MAC addr */
++/* IPv6 addresses answered by the firmware in WoW (NS offload) */
++#define ATH10K_NS_OFFLOAD_MAX 4
++
++struct ath10k_ns_offload {
++	u8 addr[ATH10K_NS_OFFLOAD_MAX][16];
++	u8 solicited[ATH10K_NS_OFFLOAD_MAX][16];
++	int count;
++};
++
+ struct wmi_mac_addr {
+ 	union {
+ 		u8 addr[6];
+diff --git a/drivers/net/wireless/ath/ath10k/wow.c b/drivers/net/wireless/ath/ath10k/wow.c
+index e52340184..8552fac6a 100644
+--- a/drivers/net/wireless/ath/ath10k/wow.c
++++ b/drivers/net/wireless/ath/ath10k/wow.c
+@@ -13,6 +13,7 @@
+ #include "debug.h"
+ #include "wmi.h"
+ #include "wmi-ops.h"
++#include "wmi-tlv.h"
+ 
+ static const struct wiphy_wowlan_support ath10k_wowlan_support = {
+ 	.flags = WIPHY_WOWLAN_ANY |
+@@ -371,6 +372,42 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
+ 			__set_bit(WOW_CSA_IE_EVENT, &wow_mask);
+ 		}
+ 
++		/*
++		 * On SDIO "any" also wakes on unicast frames to the station, with
++		 * the events and the router advertisement filter of the vendor
++		 * driver for this chip: a pattern on the station address (802.11
++		 * addr1, offset 4 in native wifi), set here rather than offered to
++		 * user space, which would make mac80211 tear down the Block Ack
++		 * sessions that the firmware owns.
++		 */
++		if (wowlan->any && arvif->is_up && ar->hif.bus == ATH10K_BUS_SDIO) {
++			u8 mask[ETH_ALEN];
++
++			memset(mask, 0xff, sizeof(mask));
++			ret = ath10k_wmi_wow_add_pattern(ar, arvif->vdev_id,
++							 pattern_id,
++							 arvif->vif->addr, mask,
++							 ETH_ALEN, 4);
++			if (ret)
++				ath10k_warn(ar, "failed to add unicast pattern on vdev %i: %d\n",
++					    arvif->vdev_id, ret);
++			else
++				pattern_id++;
++			__set_bit(WOW_PATTERN_MATCH_EVENT, &wow_mask);
++			__set_bit(WOW_HTT_EVENT, &wow_mask);
++			__set_bit(WOW_CLIENT_KICKOUT_EVENT, &wow_mask);
++			__set_bit(WOW_BETTER_AP_EVENT, &wow_mask);
++			__set_bit(WOW_GTK_ERR_EVENT, &wow_mask);
++
++			ret = ath10k_wmi_wow_add_ra_filter(ar, arvif->vdev_id,
++							   ATH10K_WOW_RA_INTERVAL_S);
++			if (ret)
++				ath10k_warn(ar, "failed to add ra filter on vdev %i: %d\n",
++					    arvif->vdev_id, ret);
++			else
++				__set_bit(WOW_RA_MATCH_EVENT, &wow_mask);
++		}
++
+ 		if (wowlan->magic_pkt)
+ 			__set_bit(WOW_MAGIC_PKT_RECVD_EVENT, &wow_mask);
+ 
+@@ -698,6 +735,38 @@ static void ath10k_wow_gtk_offload(struct ath10k *ar, bool enable)
+ 	}
+ }
+ 
++/* Like the vendor driver: while the host sleeps the firmware answers the
++ * ARP requests and the neighbor solicitations for the addresses of the
++ * station, so that the network keeps it reachable.
++ */
++static void ath10k_wow_arp_offload(struct ath10k *ar, bool enable)
++{
++	struct ath10k_vif *arvif;
++	int n, ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (!test_bit(WMI_SERVICE_ARPNS_OFFLOAD, ar->wmi.svc_map))
++		return;
++
++	list_for_each_entry(arvif, &ar->arvifs, list) {
++		if (arvif->vdev_type != WMI_VDEV_TYPE_STA || !arvif->is_up)
++			continue;
++
++		n = 0;
++		if (enable)
++			n = min_t(int, arvif->vif->cfg.arp_addr_cnt,
++				  WMI_TLV_MAX_ARP_OFFLOADS);
++		ret = ath10k_wmi_arp_ns_offload(ar, arvif->vdev_id,
++						arvif->vif->cfg.arp_addr_list, n,
++						enable ? &arvif->ns_offload : NULL,
++						arvif->vif->addr);
++		if (ret)
++			ath10k_warn(ar, "failed to set arp ns offload on vdev %i: %d\n",
++				    arvif->vdev_id, ret);
++	}
++}
++
+ void ath10k_wow_op_set_rekey_data(struct ieee80211_hw *hw,
+ 				  struct ieee80211_vif *vif,
+ 				  struct cfg80211_gtk_rekey_data *data)
+@@ -766,12 +835,14 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
+ 	ath10k_wow_set_suspend_dtim(ar, true);
+ 
+ 	ath10k_wow_gtk_offload(ar, true);
++	ath10k_wow_arp_offload(ar, true);
+ 
+ 	ret = ath10k_wow_enable(ar);
+ 	if (ret == -EAGAIN) {
+ 		/* Abort the suspend rather than drop the connection */
+ 		ath10k_warn(ar, "wow refused by the firmware, aborting suspend\n");
+ 		ath10k_wow_gtk_offload(ar, false);
++		ath10k_wow_arp_offload(ar, false);
+ 		ath10k_wow_set_suspend_dtim(ar, false);
+ 		ath10k_wow_cleanup(ar);
+ 		mutex_unlock(&ar->conf_mutex);
+@@ -795,6 +866,7 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
+ 
+ restore_dtim:
+ 	ath10k_wow_gtk_offload(ar, false);
++	ath10k_wow_arp_offload(ar, false);
+ 	ath10k_wow_set_suspend_dtim(ar, false);
+ 
+ cleanup:
+@@ -846,6 +918,7 @@ int ath10k_wow_op_resume(struct ieee80211_hw *hw)
+ 	}
+ 
+ 	ath10k_wow_gtk_offload(ar, false);
++	ath10k_wow_arp_offload(ar, false);
+ 	ath10k_wow_set_suspend_dtim(ar, false);
+ 
+ 	ret = ath10k_wow_nlo_cleanup(ar);
+diff --git a/drivers/net/wireless/ath/ath10k/wow.h b/drivers/net/wireless/ath/ath10k/wow.h
+index f0bccd690..bf2abf975 100644
+--- a/drivers/net/wireless/ath/ath10k/wow.h
++++ b/drivers/net/wireless/ath/ath10k/wow.h
+@@ -17,6 +17,9 @@ struct ath10k_wow {
+ #define ATH10K_WOW_WAKE_MS 2000
+ #define ATH10K_WOW_GTK_WAKE_MS 5000
+ 
++/* router advertisement rate limit of the vendor driver (gRArateLimitInterval) */
++#define ATH10K_WOW_RA_INTERVAL_S 60
++
+ #ifdef CONFIG_PM
+ 
+ int ath10k_wow_init(struct ath10k *ar);

@@ -1,0 +1,45 @@
+From 272100c0f8f3bb754a36a510b9837a604bc535ad Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 05:46:12 +0100
+Subject: [PATCH] wifi: ath10k: allow frame injection if the firmware has raw
+ mode
+
+Frames sent through a monitor interface get the raw tx mode, which
+ath10k_mac_tx() refuses unless the whole device was switched to raw mode
+with a module parameter. That also turns hardware encryption off.
+
+Single frames can already go out raw while the rest does not, see
+ATH10K_SKB_F_RAW_TX. Use that for monitor interfaces if the firmware
+announces raw mode support.
+
+Tested on a QCA9377 (SDIO) with an open firmware: injected beacons are
+seen by other devices.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ drivers/net/wireless/ath/ath10k/mac.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+index 699d1395f..0e3e5e73d 100644
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -3968,6 +3968,16 @@ static void ath10k_mac_tx_h_fill_cb(struct ath10k *ar,
+ 		cb->flags |= ATH10K_SKB_F_RAW_TX;
+ 	}
+ 
++	/* A frame injected through a monitor interface goes out as it is, if
++	 * the firmware can do that.
++	 */
++	if (vif->type == NL80211_IFTYPE_MONITOR &&
++	    test_bit(ATH10K_FW_FEATURE_RAW_MODE_SUPPORT,
++		     ar->running_fw->fw_file.fw_features)) {
++		cb->flags |= ATH10K_SKB_F_NO_HWCRYPT;
++		cb->flags |= ATH10K_SKB_F_RAW_TX;
++	}
++
+ finish_cb_fill:
+ 	cb->vif = vif;
+ 	cb->txq = txq;

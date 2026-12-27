@@ -1,0 +1,59 @@
+#!/bin/busybox sh
+# Finds the ext4 filesystem labelled t585-root (microSD before eMMC) and starts it.
+/bin/busybox mkdir -p /proc /sys /dev /root /bin
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev
+
+find_root() {
+    emmc=
+    for p in /sys/class/block/mmcblk*; do
+        d=${p##*/}
+        [ -e "/dev/$d" ] || continue
+        case $d in *boot*|*rpmb*) continue ;; esac
+        blkid "/dev/$d" 2>/dev/null | grep -q 'LABEL="t585-root"' || continue
+        disk=$d
+        [ -e "$p/partition" ] && disk=$(basename "$(dirname "$(readlink -f "$p")")")
+        if [ "$(cat "/sys/class/block/$disk/device/type")" = SD ]; then
+            echo "/dev/$d"; return
+        fi
+        emmc=/dev/$d
+    done
+    [ -n "$emmc" ] && echo "$emmc"
+}
+
+usb_shell() {
+    mount -t configfs configfs /sys/kernel/config 2>/dev/null
+    g=/sys/kernel/config/usb_gadget/rescue
+    mkdir -p $g/strings/0x409 $g/configs/c.1 $g/functions/acm.0
+    echo 0x1d6b > $g/idVendor
+    echo 0x0104 > $g/idProduct
+    echo "SM-T585 rescue shell" > $g/strings/0x409/product
+    ln -s $g/functions/acm.0 $g/configs/c.1/
+    ls /sys/class/udc | head -n 1 > $g/UDC
+    while :; do setsid sh -c 'exec sh -i <>/dev/ttyGS0 >&0 2>&1'; sleep 1; done
+}
+
+i=0
+while [ $i -lt 20 ]; do
+    root=$(find_root)
+    # give a slower microSD the chance to appear before taking the eMMC
+    [ -n "$root" ] && [ $i -ge 3 ] && break
+    sleep 1
+    i=$((i + 1))
+done
+
+if [ -n "$root" ] && mount -t ext4 -o rw,noatime "$root" /root; then
+    if [ -x /root/sbin/init ]; then
+        umount /proc
+        mount --move /sys /root/sys
+        mount --move /dev /root/dev
+        exec switch_root /root /sbin/init
+    fi
+fi
+
+echo "No bootable t585-root filesystem (found: ${root:-none})." > /dev/tty1
+echo "Connect USB and open the serial port for a shell." > /dev/tty1
+usb_shell

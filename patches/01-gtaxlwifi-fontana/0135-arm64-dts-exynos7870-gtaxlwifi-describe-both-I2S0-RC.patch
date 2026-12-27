@@ -1,0 +1,44 @@
+From a3cd516f669460c86740eda0ba5cde81ffcb9620 Mon Sep 17 00:00:00 2001
+From: Alessandro Fontana <alessandro.fontana@pm.me>
+Date: Sun, 1 Nov 2026 20:54:50 +0100
+Subject: [PATCH] arm64: dts: exynos7870-gtaxlwifi: describe both I2S0 RCLK
+ sources
+
+IISMOD[10] of I2S0 selects the APB clock (0) or the MI2S clock (1), but
+both i2s_opclk entries pointed at the MI2S gate, so the driver read a
+rate that did not match the clock actually in use with source 0. Point
+i2s_opclk0 at the APB clock.
+
+Assisted-by: LLM
+Signed-off-by: Alessandro Fontana <alessandro.fontana@pm.me>
+---
+ arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
+index 683618637..3e1548fbf 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtaxlwifi.dts
+@@ -1125,9 +1125,10 @@ adma: dma-controller@14890000 {
+ 		};
+ 
+ 		/*
+-		 * I2S0 has the register layout of the i2sv5_i2s1 variant. Both
+-		 * opclks point to the same gate, so the RCLKSRC mux does not
+-		 * matter. DMA channels from the vendor kernel.
++		 * I2S0 has the register layout of the i2sv5_i2s1 variant. The
++		 * RCLKSRC mux selects the APB clock (0) or the MI2S clock (1);
++		 * only the latter divides down to 48 kHz exactly. DMA channels
++		 * from the vendor kernel.
+ 		 */
+ 		i2s0: i2s@148a0000 {
+ 			compatible = "samsung,exynos7-i2s1";
+@@ -1138,7 +1139,7 @@ i2s0: i2s@148a0000 {
+ 			dma-names = "tx", "rx";
+ 
+ 			clocks = <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>,
+-				 <&cmu_dispaud CLK_GOUT_DISPAUD_MI2S_AUD_I2SCODCLKI>,
++				 <&cmu_dispaud CLK_GOUT_DISPAUD_APB_AUD>,
+ 				 <&cmu_dispaud CLK_GOUT_DISPAUD_MI2S_AUD_I2SCODCLKI>;
+ 			clock-names = "iis", "i2s_opclk0", "i2s_opclk1";
+ 

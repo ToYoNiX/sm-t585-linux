@@ -1,0 +1,106 @@
+From 256d635bb6056289b6ef426a2f84c3bcbc59c397 Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 21:20:20 +0100
+Subject: [PATCH] media: s5p-mfc: keep the crop of each decoder instance
+
+VIDIOC_G_SELECTION read the crop from the registers of the MFC, which all
+instances share. If another one had run in the meantime, the client got
+the crop of that one: next to a 1920x1080 H.264 video (1088 lines, 8 of
+them cropped), one of 1280x720 was reported as 1280x712.
+
+Read the registers when the header is parsed and when a picture is ready,
+while the values belong to the instance.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghTCJVumvBx4YKXg4cW
+---
+ .../media/platform/samsung/s5p-mfc/s5p_mfc.c  | 19 +++++++++++++++++++
+ .../platform/samsung/s5p-mfc/s5p_mfc_common.h |  4 ++++
+ .../platform/samsung/s5p-mfc/s5p_mfc_dec.c    |  5 ++---
+ 3 files changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+index 44722b42e..01ce78789 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+@@ -339,6 +339,22 @@ static void s5p_mfc_handle_frame_copy_time(struct s5p_mfc_ctx *ctx)
+ 	}
+ }
+ 
++/*
++ * All instances share the registers: keep the values while they are those of
++ * this one. When the client asks, another instance may have run.
++ */
++static void s5p_mfc_dec_keep_crop(struct s5p_mfc_ctx *ctx)
++{
++	struct s5p_mfc_dev *dev = ctx->dev;
++
++	if (ctx->codec_mode != S5P_MFC_CODEC_H264_DEC &&
++	    ctx->codec_mode != S5P_MFC_CODEC_H264_MVC_DEC &&
++	    ctx->codec_mode != S5P_MFC_CODEC_HEVC_DEC)
++		return;
++	ctx->crop_info_h = s5p_mfc_hw_call(dev->mfc_ops, get_crop_info_h, ctx);
++	ctx->crop_info_v = s5p_mfc_hw_call(dev->mfc_ops, get_crop_info_v, ctx);
++}
++
+ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
+ {
+ 	struct s5p_mfc_dev *dev = ctx->dev;
+@@ -361,6 +377,7 @@ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
+ 		ctx->after_packed_pb = 0;
+ 		return;
+ 	}
++	s5p_mfc_dec_keep_crop(ctx);
+ 	ctx->sequence++;
+ 	/*
+ 	 * The MFC returns address of the buffer, now we have to
+@@ -577,6 +594,8 @@ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
+ 		ctx->img_height = s5p_mfc_hw_call(dev->mfc_ops, get_img_height,
+ 				dev);
+ 
++		s5p_mfc_dec_keep_crop(ctx);
++
+ 		s5p_mfc_hw_call(dev->mfc_ops, dec_calc_dpb_size, ctx);
+ 
+ 		ctx->pb_count = s5p_mfc_hw_call(dev->mfc_ops, get_dpb_count,
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+index 22e90a03f..af7a8d9aa 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+@@ -688,6 +688,10 @@ struct s5p_mfc_ctx {
+ 	struct s5p_mfc_priv_buf hdr_buf;
+ 	bool reparse;
+ 
++	/* the crop registers as they were for this instance, see vidioc_g_selection() */
++	u32 crop_info_h;
++	u32 crop_info_v;
++
+ 	struct s5p_mfc_priv_buf bank1;
+ 	struct s5p_mfc_priv_buf bank2;
+ 
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+index 4afd92ade..e5a0feb59 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+@@ -962,7 +962,6 @@ static int vidioc_g_selection(struct file *file, void *priv,
+ 			      struct v4l2_selection *s)
+ {
+ 	struct s5p_mfc_ctx *ctx = file_to_ctx(file);
+-	struct s5p_mfc_dev *dev = ctx->dev;
+ 	u32 left, right, top, bottom;
+ 	u32 width, height;
+ 
+@@ -978,10 +977,10 @@ static int vidioc_g_selection(struct file *file, void *priv,
+ 	}
+ 	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_H264 ||
+ 	    ctx->src_fmt->fourcc == V4L2_PIX_FMT_HEVC) {
+-		left = s5p_mfc_hw_call(dev->mfc_ops, get_crop_info_h, ctx);
++		left = ctx->crop_info_h;
+ 		right = left >> S5P_FIMV_SHARED_CROP_RIGHT_SHIFT;
+ 		left = left & S5P_FIMV_SHARED_CROP_LEFT_MASK;
+-		top = s5p_mfc_hw_call(dev->mfc_ops, get_crop_info_v, ctx);
++		top = ctx->crop_info_v;
+ 		bottom = top >> S5P_FIMV_SHARED_CROP_BOTTOM_SHIFT;
+ 		top = top & S5P_FIMV_SHARED_CROP_TOP_MASK;
+ 		width = ctx->img_width - left - right;

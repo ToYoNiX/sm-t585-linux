@@ -1,0 +1,31 @@
+From b91da2029645b0c43c8b7330667520173db20c1d Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 10:45:36 +0100
+Subject: [PATCH] media: s5p-mfc: clear the EOS flag in the encoder too
+
+Like the decoder before commit 04bb10329fe3 ("media: s5p-mfc: clear the
+EOS flag when a buffer is queued"), the encoder never clears
+MFC_BUF_FLAG_EOS, which V4L2_ENC_CMD_STOP sets for the last OUTPUT
+buffer. When encoding goes on after a drain and the same buffer is used
+again, the driver takes it for the end of the stream once more.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+index ca5fe16b3..2c418dc6a 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+@@ -2854,7 +2854,7 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
+ 		spin_unlock_irqrestore(&dev->irqlock, flags);
+ 	} else if (vq->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		mfc_buf = &ctx->src_bufs[vb->index];
+-		mfc_buf->flags &= ~MFC_BUF_FLAG_USED;
++		mfc_buf->flags &= ~(MFC_BUF_FLAG_USED | MFC_BUF_FLAG_EOS);
+ 		spin_lock_irqsave(&dev->irqlock, flags);
+ 		list_add_tail(&mfc_buf->list, &ctx->src_queue);
+ 		ctx->src_queue_cnt++;

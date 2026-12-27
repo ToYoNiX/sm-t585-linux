@@ -1,0 +1,61 @@
+#!/bin/bash
+# Runs in the container of scripts/build-rootfs.sh.
+set -euo pipefail
+
+if [ "${1:-}" != inner ]; then
+    # A user namespace has its own binfmt_misc: the host's is left alone.
+    exec unshare --user --map-users=0:0:65536 --map-groups=0:0:65536 --mount --pid --fork --mount-proc \
+        bash "$0" inner
+fi
+
+if [ "$(uname -m)" != aarch64 ]; then
+    mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+    printf '%s' ':qemu-aarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-aarch64-static:OCF' \
+        > /proc/sys/fs/binfmt_misc/register
+fi
+
+root=/tmp/root
+lists=(/repo/rootfs/variants/console)
+[ "$VARIANT" = console ] || lists+=("/repo/rootfs/variants/$VARIANT")
+packages=$(cat "${lists[@]}" | tr -s ' \n' ',' | sed 's/,$//')
+base=/cache/base-$VARIANT-$(echo "$packages" | sha256sum | cut -c1-16).tar
+mkdir -p "$root"
+if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
+    mmdebstrap --mode=root --arch=arm64 --variant=minbase \
+        --components=main,contrib,non-free-firmware --include="$packages" \
+        --skip=download/empty,essential/unlink,cleanup/apt/cache \
+        --setup-hook='mkdir -p "$1/var/cache/apt/archives"; find /cache -maxdepth 1 -name "*.deb" -exec cp -t "$1/var/cache/apt/archives" {} +' \
+        --customize-hook='find "$1/var/cache/apt/archives" -maxdepth 1 -name "*.deb" -exec cp -n -t /cache {} +; rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/*' \
+        --format=tar trixie "$base.new" "$MIRROR"
+    mv "$base.new" "$base"
+fi
+tar -C "$root" --xattrs --xattrs-include='*' --numeric-owner --exclude='./dev/*' -xpf "$base"
+
+tar -C /repo/rootfs/overlay --owner=0 --group=0 --mode=u=rwX,go=rX -c . | tar -C "$root" -xp --no-overwrite-dir
+chmod 600 "$root"/etc/NetworkManager/system-connections/*
+mkdir -p "$root/usr/lib/modules"
+cp -a --no-preserve=ownership /modroot/lib/modules/. "$root/usr/lib/modules/"
+for m in "$root"/usr/lib/modules/*; do depmod -b "$root" "$(basename "$m")"; done
+if [ -f /board.bin ]; then
+    install -D -m 644 /board.bin "$root/usr/lib/firmware/ath10k/QCA9377/hw1.0/board.bin"
+fi
+
+chroot "$root" useradd -m -s /bin/bash -G sudo,audio,video,render,input,netdev,plugdev debian
+echo debian:debian | chroot "$root" chpasswd
+chroot "$root" systemctl enable NetworkManager systemd-resolved systemd-timesyncd ssh usb-network ssh-hostkeys
+ln -sf /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
+
+if [ "$VARIANT" != console ] && [ ! -L "$root/etc/systemd/system/display-manager.service" ]; then
+    echo "$VARIANT: no login screen enabled" >&2
+    exit 1
+fi
+
+rm -f "$root"/etc/ssh/ssh_host_* "$root"/var/lib/dbus/machine-id
+: > "$root/etc/machine-id"
+
+size=$(du -sm --apparent-size "$root" | cut -f1)
+rm -f "/out/$IMG"
+mke2fs -q -t ext4 -L t585-root -m 1 -d "$root" "/out/$IMG" "$((size * 13 / 10 + 256))M"
+e2fsck -fn "/out/$IMG" >/dev/null
+chown "$OWNER" "/out/$IMG" 2>/dev/null || true
+echo "$IMG: $(stat -c %s "/out/$IMG") bytes, content $size MiB"

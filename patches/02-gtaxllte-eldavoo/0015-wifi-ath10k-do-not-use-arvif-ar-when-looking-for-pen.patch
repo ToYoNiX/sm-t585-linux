@@ -1,0 +1,79 @@
+From f6dc921385d5cca36b29e27a88feb922741d5373 Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 02:28:59 +0100
+Subject: [PATCH] wifi: ath10k: do not use arvif->ar when looking for pending
+ beacons
+
+When the firmware crashes, mac80211 sets the interfaces up again while
+they still count as active. ath10k_add_interface() clears struct
+ath10k_vif and fills in ->ar afterwards. If the firmware reports credits
+in between, ath10k_wmi_tx_beacons_iter() takes the lock of a NULL pointer:
+
+  Unable to handle kernel read from unreadable memory at 00000000000015d0
+  pc : _raw_spin_lock_bh+0x48/0x68
+  lr : ath10k_wmi_tx_beacons_iter+0x2c/0x134 [ath10k_core]
+   ath10k_wmi_op_ep_tx_credits+0x2c/0x50 [ath10k_core]
+   ath10k_htc_process_trailer+0x180/0x2dc [ath10k_core]
+   ath10k_sdio_irq_handler+0x4a4/0xba8 [ath10k_sdio]
+  Kernel panic - not syncing: Oops: Fatal exception in interrupt
+
+Pass the ath10k along instead. There is no beacon to send in a cleared
+struct, so nothing else happens then.
+
+Seen on a QCA9377 (SDIO) in a Samsung Galaxy Tab A 10.1 (2016).
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ drivers/net/wireless/ath/ath10k/wmi.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath10k/wmi.c b/drivers/net/wireless/ath/ath10k/wmi.c
+index 97b6a5161..f94cd1297 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi.c
++++ b/drivers/net/wireless/ath/ath10k/wmi.c
+@@ -1861,9 +1861,9 @@ int ath10k_wmi_cmd_send_nowait(struct ath10k *ar, struct sk_buff *skb,
+ 	return ret;
+ }
+ 
+-static void ath10k_wmi_tx_beacon_nowait(struct ath10k_vif *arvif)
++static void ath10k_wmi_tx_beacon_nowait(struct ath10k *ar,
++					struct ath10k_vif *arvif)
+ {
+-	struct ath10k *ar = arvif->ar;
+ 	struct ath10k_skb_cb *cb;
+ 	struct sk_buff *bcn;
+ 	bool dtim_zero;
+@@ -1889,7 +1889,7 @@ static void ath10k_wmi_tx_beacon_nowait(struct ath10k_vif *arvif)
+ 
+ 		dtim_zero = !!(cb->flags & ATH10K_SKB_F_DTIM_ZERO);
+ 		deliver_cab = !!(cb->flags & ATH10K_SKB_F_DELIVER_CAB);
+-		ret = ath10k_wmi_beacon_send_ref_nowait(arvif->ar,
++		ret = ath10k_wmi_beacon_send_ref_nowait(ar,
+ 							arvif->vdev_id,
+ 							bcn->data, bcn->len,
+ 							cb->paddr,
+@@ -1912,8 +1912,12 @@ static void ath10k_wmi_tx_beacons_iter(void *data, u8 *mac,
+ 				       struct ieee80211_vif *vif)
+ {
+ 	struct ath10k_vif *arvif = (void *)vif->drv_priv;
++	struct ath10k *ar = data;
+ 
+-	ath10k_wmi_tx_beacon_nowait(arvif);
++	/* While the hardware restarts, ath10k_add_interface() clears arvif of an
++	 * interface that is already active: arvif->ar may be NULL here.
++	 */
++	ath10k_wmi_tx_beacon_nowait(ar, arvif);
+ }
+ 
+ static void ath10k_wmi_tx_beacons_nowait(struct ath10k *ar)
+@@ -1921,7 +1925,7 @@ static void ath10k_wmi_tx_beacons_nowait(struct ath10k *ar)
+ 	ieee80211_iterate_active_interfaces_atomic(ar->hw,
+ 						   ATH10K_ITER_NORMAL_FLAGS,
+ 						   ath10k_wmi_tx_beacons_iter,
+-						   NULL);
++						   ar);
+ }
+ 
+ static void ath10k_wmi_op_ep_tx_credits(struct ath10k *ar)

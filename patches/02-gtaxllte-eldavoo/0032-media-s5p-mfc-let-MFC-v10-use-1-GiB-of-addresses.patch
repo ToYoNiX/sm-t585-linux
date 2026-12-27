@@ -1,0 +1,48 @@
+From 5cad5c4f9ff39c27163f5dc887938d0a0e753a84 Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 21:16:43 +0100
+Subject: [PATCH] media: s5p-mfc: let MFC v10 use 1 GiB of addresses
+
+With the IOMMU the buffers of all instances shared 256 MiB of addresses,
+less 32 MiB for the firmware. Four decoders with 1080p need more, and one
+of them stopped with "Error getting dmabuf scatterlist", with the firmware
+of the vendor as well as with an open one.
+
+The MFC takes addresses of 32 bits, but its processor sees the registers
+at 0xc0000000. Firmware that writes a part of the stream itself, as for
+VP8, would hit them with a buffer up there: the MFC hangs, and the next
+register access is an asynchronous SError. 1 GiB is far below.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghTCJVumvBx4YKXg4cW
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+index 38e19f5a6..44722b42e 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+@@ -1355,8 +1355,10 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
+ 	 * buffer must lie above it. The IOMMU DMA allocator hands out
+ 	 * addresses top down, so the firmware, allocated first, would end
+ 	 * up above everything else. Allocate it under 32 MiB, right above
+-	 * the 16 MiB the device tree reserves, then keep the video buffers
+-	 * within 256 MiB, above it.
++	 * the 16 MiB the device tree reserves. The video buffers may then be
++	 * within 1 GiB: four instances with 1080p need more than 256 MiB, but
++	 * the MFC's processor has its registers at 3 GiB and would write a
++	 * stream buffer up there into them.
+ 	 */
+ 	if (mfc_dev->variant->v10x_quirks && exynos_is_iommu_available(dev))
+ 		dma_set_mask_and_coherent(dev, DMA_BIT_MASK(25));
+@@ -1365,7 +1367,7 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
+ 					       &mfc_dev->mem_base, GFP_KERNEL);
+ 
+ 	if (mfc_dev->variant->v10x_quirks && exynos_is_iommu_available(dev))
+-		dma_set_mask_and_coherent(dev, DMA_BIT_MASK(28));
++		dma_set_mask_and_coherent(dev, DMA_BIT_MASK(30));
+ 	if (!mfc_dev->mem_virt) {
+ 		bitmap_free(mfc_dev->mem_bitmap);
+ 		dev_err(dev, "failed to preallocate %ld MiB for the firmware and context buffers\n",

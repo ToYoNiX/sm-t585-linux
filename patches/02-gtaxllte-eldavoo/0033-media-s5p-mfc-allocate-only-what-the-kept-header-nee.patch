@@ -1,0 +1,47 @@
+From 76d69dc54f61c4390f2fef67e950542fcbca09d2 Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 21:16:44 +0100
+Subject: [PATCH] media: s5p-mfc: allocate only what the kept header needs
+
+The buffer for parsing the header again had the size of a stream buffer,
+3 MiB of contiguous memory with Android, for at most 64 KiB of data. That
+failed with several decoders and a CMA area of 32 MiB, and the decoder
+could not go on after new capture buffers.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghTCJVumvBx4YKXg4cW
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c    | 3 ++-
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c | 4 ++++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+index 2c2119876..4afd92ade 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+@@ -672,7 +672,8 @@ static int reqbufs_capture(struct s5p_mfc_dev *dev, struct s5p_mfc_ctx *ctx,
+ 				s5p_mfc_release_generic_buf(dev, &ctx->hdr_buf);
+ 			ctx->reparse = false;
+ 			if (ctx->hdr) {
+-				ctx->hdr_buf.size = ALIGN(ctx->dec_src_buf_size, 512);
++				/* 512 bytes the firmware may read past the data */
++				ctx->hdr_buf.size = PAGE_ALIGN(ctx->hdr_len + 512);
+ 				if (!s5p_mfc_alloc_generic_buf(dev, BANK_L_CTX,
+ 							       &ctx->hdr_buf)) {
+ 					memcpy(ctx->hdr_buf.virt, ctx->hdr,
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+index 7fdcfae33..6ffec7e7c 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+@@ -634,6 +634,10 @@ static int s5p_mfc_set_dec_stream_buffer_v6(struct s5p_mfc_ctx *ctx,
+ 		/* The real buffer size, with 512 bytes the firmware may read past the data. */
+ 		unsigned int cpb = ALIGN(ctx->dec_src_buf_size, 512);
+ 
++		/* the kept header has a buffer of its own */
++		if (ctx->reparse && buf_addr)
++			cpb = ctx->hdr_buf.size;
++
+ 		strm_size = min(strm_size, cpb - 512);
+ 		writel(strm_size, mfc_regs->d_stream_data_size);
+ 		writel(buf_addr, mfc_regs->d_cpb_buffer_addr);

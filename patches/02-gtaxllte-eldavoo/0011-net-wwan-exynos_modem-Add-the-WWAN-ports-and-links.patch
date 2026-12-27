@@ -1,0 +1,629 @@
+From e336801a3d0b368d600354bb084e0d5e2f9e5c04 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20=C5=A0trobl?= <recordyletsplays@gmail.com>
+Date: Mon, 16 Nov 2026 09:55:02 +0100
+Subject: [PATCH] net: wwan: exynos_modem: Add the WWAN ports and links
+
+Make the modem usable from userspace through the WWAN framework.
+
+Two control ports: Samsung IPC, the modem's control protocol, and the
+remote file system channel, on which the modem asks for its non-volatile
+data. A read returns one message, a write sends one; the link adds and
+removes the frame headers. The modem finishes its start-up once both
+ports are open.
+
+The first open of the IPC port loads and starts the modem. It keeps
+running when the ports are closed, so that a restart of the daemon does
+not restart the modem. When the modem crashes, both ports are removed
+and added again: their users see the end of the session, and the next
+open starts the modem again.
+
+Packet data contexts are WWAN links. Link N is packet data channel N;
+each carries raw IP packets without a link layer header.
+---
+ drivers/net/wwan/Kconfig               |   4 +-
+ drivers/net/wwan/exynos_modem/Makefile |   2 +-
+ drivers/net/wwan/exynos_modem/ctrl.c   |   7 +
+ drivers/net/wwan/exynos_modem/modem.h  |  25 ++
+ drivers/net/wwan/exynos_modem/net.c    | 142 +++++++++++
+ drivers/net/wwan/exynos_modem/wwan.c   | 339 +++++++++++++++++++++++++
+ 6 files changed, 517 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/net/wwan/exynos_modem/net.c
+ create mode 100644 drivers/net/wwan/exynos_modem/wwan.c
+
+diff --git a/drivers/net/wwan/Kconfig b/drivers/net/wwan/Kconfig
+index 59a33d67b..44a44774a 100644
+--- a/drivers/net/wwan/Kconfig
++++ b/drivers/net/wwan/Kconfig
+@@ -107,7 +107,9 @@ config EXYNOS_MODEM
+ 	  Samsung IPC version 5 protocol over shared memory.
+ 
+ 	  The driver loads and starts the modem and serves its performance
+-	  requests.
++	  requests. The modem is controlled through two WWAN ports, one for
++	  Samsung IPC and one for the modem's requests for its non-volatile
++	  data; packet data contexts are WWAN links.
+ 
+ 	  To compile this driver as a module, choose M here: the module will be
+ 	  called exynos_modem.
+diff --git a/drivers/net/wwan/exynos_modem/Makefile b/drivers/net/wwan/exynos_modem/Makefile
+index 5829203d6..8a99cc6ed 100644
+--- a/drivers/net/wwan/exynos_modem/Makefile
++++ b/drivers/net/wwan/exynos_modem/Makefile
+@@ -1,6 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+ obj-$(CONFIG_EXYNOS_MODEM) += exynos_modem.o
+-exynos_modem-y := boot.o ctrl.o link.o
++exynos_modem-y := boot.o ctrl.o link.o net.o wwan.o
+ 
+ obj-$(CONFIG_EXYNOS_MODEM_KUNIT_TEST) += sipc5_test.o
+diff --git a/drivers/net/wwan/exynos_modem/ctrl.c b/drivers/net/wwan/exynos_modem/ctrl.c
+index 4706fbd83..c18f8e35b 100644
+--- a/drivers/net/wwan/exynos_modem/ctrl.c
++++ b/drivers/net/wwan/exynos_modem/ctrl.c
+@@ -1006,8 +1006,14 @@ static int exmodem_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_link;
+ 
++	ret = exmodem_wwan_init(md);
++	if (ret)
++		goto err_mbox;
++
+ 	return 0;
+ 
++err_mbox:
++	exmodem_mbox_free(md);
+ err_link:
+ 	exmodem_link_exit(md);
+ err_perf:
+@@ -1043,6 +1049,7 @@ static void exmodem_remove(struct platform_device *pdev)
+ {
+ 	struct exmodem *md = platform_get_drvdata(pdev);
+ 
++	exmodem_wwan_exit(md);
+ 	exmodem_shutdown(pdev);
+ 	exmodem_mbox_free(md);
+ 	cancel_work_sync(&md->active_work);
+diff --git a/drivers/net/wwan/exynos_modem/modem.h b/drivers/net/wwan/exynos_modem/modem.h
+index 537a7b427..be5449544 100644
+--- a/drivers/net/wwan/exynos_modem/modem.h
++++ b/drivers/net/wwan/exynos_modem/modem.h
+@@ -22,6 +22,7 @@
+ #include "sipc5.h"
+ 
+ struct cpufreq_policy;
++struct net_device;
+ struct devfreq;
+ struct device;
+ struct regmap;
+@@ -198,6 +199,7 @@ struct exmodem {
+ 	enum exmodem_state state;
+ 	enum exmodem_link_state link_state;
+ 	const struct exmodem_frontend *frontend;
++	void *frontend_data;
+ 	struct completion init_done;	/* modem sent PHONE_START */
+ 	struct completion off_done;	/* modem reported inactive */
+ 	struct work_struct active_work;
+@@ -259,6 +261,29 @@ void exmodem_set_frontend(struct exmodem *md,
+ /* boot.c */
+ int exmodem_boot(struct exmodem *md);
+ 
++/* net.c */
++
++/**
++ * struct exmodem_net - a packet data channel as a raw IP interface
++ * @md: the modem
++ * @port: the channel
++ * @ndev: the interface; its ml_priv points back here
++ */
++struct exmodem_net {
++	struct exmodem *md;
++	struct exmodem_port port;
++	struct net_device *ndev;
++};
++
++void exmodem_net_setup(struct net_device *ndev);
++void exmodem_net_init(struct exmodem_net *net, struct exmodem *md,
++		      struct net_device *ndev, u8 ch);
++void exmodem_net_tx_flow(struct net_device *ndev, bool stop);
++
++/* wwan.c */
++int exmodem_wwan_init(struct exmodem *md);
++void exmodem_wwan_exit(struct exmodem *md);
++
+ /* link.c */
+ int exmodem_link_init(struct exmodem *md);
+ void exmodem_link_exit(struct exmodem *md);
+diff --git a/drivers/net/wwan/exynos_modem/net.c b/drivers/net/wwan/exynos_modem/net.c
+new file mode 100644
+index 000000000..b190cba41
+--- /dev/null
++++ b/drivers/net/wwan/exynos_modem/net.c
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung Exynos integrated modem: packet data channels as network interfaces
++ *
++ * Each packet data channel carries raw IP packets, one per frame, without a
++ * link layer header.
++ */
++
++#include <linux/if_arp.h>
++#include <linux/ip.h>
++#include <linux/netdevice.h>
++
++#include "modem.h"
++
++static void exmodem_net_rx(struct exmodem_port *port, struct sk_buff *skb)
++{
++	struct exmodem_net *net = container_of(port, struct exmodem_net, port);
++	struct net_device *ndev = net->ndev;
++
++	if (!skb->len) {
++		kfree_skb(skb);
++		return;
++	}
++
++	skb->dev = ndev;
++	switch (skb->data[0] & 0xf0) {
++	case 0x40:
++		skb->protocol = htons(ETH_P_IP);
++		break;
++	case 0x60:
++		skb->protocol = htons(ETH_P_IPV6);
++		break;
++	default:
++		dev_core_stats_rx_dropped_inc(ndev);
++		kfree_skb(skb);
++		return;
++	}
++	skb_reset_mac_header(skb);
++	skb_reset_network_header(skb);
++
++	dev_sw_netstats_rx_add(ndev, skb->len);
++	netif_rx(skb);
++}
++
++static int exmodem_net_open(struct net_device *ndev)
++{
++	struct exmodem_net *net = ndev->ml_priv;
++	int ret;
++
++	ret = exmodem_port_register(net->md, &net->port);
++	if (ret)
++		return ret;
++
++	netif_start_queue(ndev);
++
++	return 0;
++}
++
++static int exmodem_net_stop(struct net_device *ndev)
++{
++	struct exmodem_net *net = ndev->ml_priv;
++
++	netif_stop_queue(ndev);
++	exmodem_port_unregister(net->md, &net->port);
++
++	return 0;
++}
++
++static netdev_tx_t exmodem_net_xmit(struct sk_buff *skb,
++				    struct net_device *ndev)
++{
++	struct exmodem_net *net = ndev->ml_priv;
++	unsigned int len = skb->len;
++
++	if (exmodem_link_send(net->md, net->port.ch, skb))
++		dev_core_stats_tx_dropped_inc(ndev);
++	else
++		dev_sw_netstats_tx_add(ndev, 1, len);
++
++	return NETDEV_TX_OK;
++}
++
++static const struct net_device_ops exmodem_net_ops = {
++	.ndo_open = exmodem_net_open,
++	.ndo_stop = exmodem_net_stop,
++	.ndo_start_xmit = exmodem_net_xmit,
++};
++
++/**
++ * exmodem_net_setup() - set up a raw IP interface for a packet data channel
++ * @ndev: the interface
++ */
++void exmodem_net_setup(struct net_device *ndev)
++{
++	ndev->netdev_ops = &exmodem_net_ops;
++	ndev->type = ARPHRD_RAWIP;
++	ndev->flags = IFF_POINTOPOINT | IFF_NOARP;
++	ndev->hard_header_len = 0;
++	ndev->addr_len = 0;
++	ndev->needed_headroom = EXMODEM_TX_HEADROOM;
++	ndev->needed_tailroom = EXMODEM_TX_TAILROOM;
++	ndev->mtu = ETH_DATA_LEN;
++	ndev->min_mtu = ETH_MIN_MTU;
++	ndev->max_mtu = ETH_DATA_LEN;
++	ndev->tx_queue_len = 1000;
++	ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
++}
++
++/**
++ * exmodem_net_init() - tie an interface to a packet data channel
++ * @net: the channel's state, owned by the caller
++ * @md: the modem
++ * @ndev: the interface, set up with exmodem_net_setup()
++ * @ch: the channel
++ */
++void exmodem_net_init(struct exmodem_net *net, struct exmodem *md,
++		      struct net_device *ndev, u8 ch)
++{
++	net->md = md;
++	net->ndev = ndev;
++	net->port.ch = ch;
++	net->port.rx = exmodem_net_rx;
++	ndev->ml_priv = net;
++}
++
++/**
++ * exmodem_net_tx_flow() - stop or restart an interface's transmit queue
++ * @ndev: the interface
++ * @stop: stop if true, restart otherwise
++ *
++ * Can be called in atomic context.
++ */
++void exmodem_net_tx_flow(struct net_device *ndev, bool stop)
++{
++	if (!netif_running(ndev))
++		return;
++
++	if (stop)
++		netif_stop_queue(ndev);
++	else
++		netif_wake_queue(ndev);
++}
+diff --git a/drivers/net/wwan/exynos_modem/wwan.c b/drivers/net/wwan/exynos_modem/wwan.c
+new file mode 100644
+index 000000000..55e9ca865
+--- /dev/null
++++ b/drivers/net/wwan/exynos_modem/wwan.c
+@@ -0,0 +1,339 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung Exynos integrated modem: WWAN ports and network interfaces
++ *
++ * Two control ports: Samsung IPC (the modem's control protocol) and the
++ * remote file system channel, on which the modem asks for its non-volatile
++ * data. A read returns one message, a write sends one. The first open of the
++ * IPC port loads and starts the modem; it keeps running when the ports are
++ * closed. When the modem crashes, both ports are removed and added again, so
++ * that their users see the end of the session; the next open starts the
++ * modem again.
++ *
++ * Packet data contexts are WWAN links: link N is packet data channel N.
++ */
++
++#include <linux/module.h>
++#include <linux/netdevice.h>
++#include <linux/rcupdate.h>
++#include <linux/rtnetlink.h>
++#include <linux/skbuff.h>
++#include <linux/wwan.h>
++
++#include "modem.h"
++
++#define EXMODEM_NUM_LINKS	(SIPC5_CH_PDP_LAST - SIPC5_CH_PDP_0 + 1)
++
++enum {
++	EXMODEM_WWAN_IPC,
++	EXMODEM_WWAN_RFS,
++	EXMODEM_WWAN_PORTS
++};
++
++struct exmodem_wwan;
++
++struct exmodem_wwan_port {
++	struct exmodem_wwan *ww;
++	struct exmodem_port port;
++	struct wwan_port *wport;
++	struct wwan_port *rx_wport;
++	enum wwan_port_type type;
++	bool started;
++};
++
++struct exmodem_wwan {
++	struct exmodem *md;
++	struct exmodem_wwan_port ports[EXMODEM_WWAN_PORTS];
++	struct mutex lock;		/* started, starting the modem */
++	struct mutex ports_lock;	/* wport */
++	struct work_struct crash_work;
++	struct net_device __rcu *links[EXMODEM_NUM_LINKS];
++};
++
++static const struct {
++	u8 ch;
++	enum wwan_port_type type;
++} exmodem_wwan_port_info[EXMODEM_WWAN_PORTS] = {
++	[EXMODEM_WWAN_IPC] = { SIPC5_CH_FMT_0, WWAN_PORT_SIPC },
++	[EXMODEM_WWAN_RFS] = { SIPC5_CH_RFS_0, WWAN_PORT_SIPC_RFS },
++};
++
++/* The modem finishes its start-up once both ports are open */
++static void exmodem_wwan_update_ready(struct exmodem_wwan *ww)
++{
++	exmodem_link_set_ready(ww->md,
++			       ww->ports[EXMODEM_WWAN_IPC].started &&
++			       ww->ports[EXMODEM_WWAN_RFS].started);
++}
++
++static void exmodem_wwan_rx(struct exmodem_port *port, struct sk_buff *skb)
++{
++	struct exmodem_wwan_port *p = container_of(port,
++						   struct exmodem_wwan_port,
++						   port);
++
++	wwan_port_rx(READ_ONCE(p->rx_wport), skb);
++}
++
++static int exmodem_wwan_start(struct wwan_port *wport)
++{
++	struct exmodem_wwan_port *p = wwan_port_get_drvdata(wport);
++	struct exmodem_wwan *ww = p->ww;
++	struct exmodem *md = ww->md;
++	int ret;
++
++	guard(mutex)(&ww->lock);
++
++	/* p->wport may not be set yet, the port can be opened right away */
++	WRITE_ONCE(p->rx_wport, wport);
++	ret = exmodem_port_register(md, &p->port);
++	if (ret)
++		return ret;
++
++	if (p->type == WWAN_PORT_SIPC &&
++	    exmodem_get_state(md) != EXMODEM_ONLINE) {
++		ret = exmodem_boot(md);
++		if (ret) {
++			exmodem_port_unregister(md, &p->port);
++			return ret;
++		}
++	}
++
++	p->started = true;
++	exmodem_wwan_update_ready(ww);
++
++	return 0;
++}
++
++static void exmodem_wwan_stop(struct wwan_port *wport)
++{
++	struct exmodem_wwan_port *p = wwan_port_get_drvdata(wport);
++	struct exmodem_wwan *ww = p->ww;
++
++	guard(mutex)(&ww->lock);
++
++	p->started = false;
++	exmodem_wwan_update_ready(ww);
++	exmodem_port_unregister(ww->md, &p->port);
++}
++
++static int exmodem_wwan_tx(struct wwan_port *wport, struct sk_buff *skb)
++{
++	struct exmodem_wwan_port *p = wwan_port_get_drvdata(wport);
++	int ret;
++
++	/* The WWAN core frees the message itself if sending fails */
++	skb_get(skb);
++	ret = exmodem_link_send(p->ww->md, p->port.ch, skb);
++	if (!ret)
++		consume_skb(skb);
++
++	return ret;
++}
++
++static const struct wwan_port_ops exmodem_wwan_port_ops = {
++	.start = exmodem_wwan_start,
++	.stop = exmodem_wwan_stop,
++	.tx = exmodem_wwan_tx,
++};
++
++static int exmodem_wwan_add_ports(struct exmodem_wwan *ww)
++{
++	struct wwan_port_caps caps = {
++		.frag_len = SIZE_MAX,
++		.headroom_len = EXMODEM_TX_HEADROOM,
++	};
++	int i;
++
++	guard(mutex)(&ww->ports_lock);
++
++	for (i = 0; i < EXMODEM_WWAN_PORTS; i++) {
++		struct exmodem_wwan_port *p = &ww->ports[i];
++		struct wwan_port *wport;
++
++		wport = wwan_create_port(ww->md->dev, p->type,
++					 &exmodem_wwan_port_ops, &caps, p);
++		if (IS_ERR(wport))
++			return PTR_ERR(wport);
++
++		p->wport = wport;
++	}
++
++	return 0;
++}
++
++static void exmodem_wwan_remove_ports(struct exmodem_wwan *ww)
++{
++	int i;
++
++	guard(mutex)(&ww->ports_lock);
++
++	for (i = 0; i < EXMODEM_WWAN_PORTS; i++) {
++		if (!ww->ports[i].wport)
++			continue;
++
++		wwan_remove_port(ww->ports[i].wport);
++		ww->ports[i].wport = NULL;
++	}
++}
++
++static void exmodem_wwan_crash_work(struct work_struct *work)
++{
++	struct exmodem_wwan *ww = container_of(work, struct exmodem_wwan,
++					       crash_work);
++	int ret;
++
++	exmodem_wwan_remove_ports(ww);
++
++	ret = exmodem_wwan_add_ports(ww);
++	if (ret)
++		dev_err(ww->md->dev, "cannot add the control ports: %d\n", ret);
++}
++
++/*
++ * Packet data
++ */
++
++static void exmodem_wwan_link_setup(struct net_device *ndev)
++{
++	exmodem_net_setup(ndev);
++	ndev->needs_free_netdev = true;
++}
++
++static int exmodem_wwan_newlink(void *ctxt, struct net_device *ndev,
++				u32 if_id, struct netlink_ext_ack *extack)
++{
++	struct exmodem_wwan *ww = ctxt;
++	int ret;
++
++	if (if_id >= EXMODEM_NUM_LINKS) {
++		NL_SET_ERR_MSG_MOD(extack, "link id out of range");
++		return -EINVAL;
++	}
++
++	if (rtnl_dereference(ww->links[if_id])) {
++		NL_SET_ERR_MSG_MOD(extack, "link id in use");
++		return -EBUSY;
++	}
++
++	exmodem_net_init(wwan_netdev_drvpriv(ndev), ww->md, ndev,
++			 SIPC5_CH_PDP_0 + if_id);
++
++	ret = register_netdevice(ndev);
++	if (ret)
++		return ret;
++
++	rcu_assign_pointer(ww->links[if_id], ndev);
++
++	return 0;
++}
++
++static void exmodem_wwan_dellink(void *ctxt, struct net_device *ndev,
++				 struct list_head *head)
++{
++	struct exmodem_wwan *ww = ctxt;
++	struct exmodem_net *net = wwan_netdev_drvpriv(ndev);
++
++	RCU_INIT_POINTER(ww->links[net->port.ch - SIPC5_CH_PDP_0], NULL);
++	unregister_netdevice_queue(ndev, head);
++}
++
++static const struct wwan_ops exmodem_wwan_ops = {
++	.priv_size = sizeof(struct exmodem_net),
++	.setup = exmodem_wwan_link_setup,
++	.newlink = exmodem_wwan_newlink,
++	.dellink = exmodem_wwan_dellink,
++};
++
++/* Called in atomic context */
++static void exmodem_wwan_tx_flow(struct exmodem *md, bool stop)
++{
++	struct exmodem_wwan *ww = md->frontend_data;
++	int i;
++
++	rcu_read_lock();
++	for (i = 0; i < EXMODEM_NUM_LINKS; i++) {
++		struct net_device *ndev = rcu_dereference(ww->links[i]);
++
++		if (ndev)
++			exmodem_net_tx_flow(ndev, stop);
++	}
++	rcu_read_unlock();
++}
++
++/* Called in atomic context */
++static void exmodem_wwan_state_changed(struct exmodem *md,
++				       enum exmodem_state state)
++{
++	struct exmodem_wwan *ww = md->frontend_data;
++
++	switch (state) {
++	case EXMODEM_CRASH_RESET:
++	case EXMODEM_CRASH_EXIT:
++	case EXMODEM_CRASH_WATCHDOG:
++		schedule_work(&ww->crash_work);
++		break;
++	default:
++		break;
++	}
++}
++
++static const struct exmodem_frontend exmodem_wwan_frontend = {
++	.state_changed = exmodem_wwan_state_changed,
++	.tx_flow = exmodem_wwan_tx_flow,
++};
++
++int exmodem_wwan_init(struct exmodem *md)
++{
++	struct exmodem_wwan *ww;
++	int ret;
++	int i;
++
++	ww = devm_kzalloc(md->dev, sizeof(*ww), GFP_KERNEL);
++	if (!ww)
++		return -ENOMEM;
++
++	ww->md = md;
++	mutex_init(&ww->lock);
++	mutex_init(&ww->ports_lock);
++	INIT_WORK(&ww->crash_work, exmodem_wwan_crash_work);
++
++	for (i = 0; i < EXMODEM_WWAN_PORTS; i++) {
++		struct exmodem_wwan_port *p = &ww->ports[i];
++
++		p->ww = ww;
++		p->type = exmodem_wwan_port_info[i].type;
++		p->port.ch = exmodem_wwan_port_info[i].ch;
++		p->port.rx = exmodem_wwan_rx;
++	}
++
++	md->frontend_data = ww;
++	exmodem_set_frontend(md, &exmodem_wwan_frontend);
++
++	ret = exmodem_wwan_add_ports(ww);
++	if (ret)
++		goto err;
++
++	ret = wwan_register_ops(md->dev, &exmodem_wwan_ops, ww,
++				WWAN_NO_DEFAULT_LINK);
++	if (ret)
++		goto err;
++
++	return 0;
++
++err:
++	exmodem_set_frontend(md, NULL);
++	cancel_work_sync(&ww->crash_work);
++	exmodem_wwan_remove_ports(ww);
++	return ret;
++}
++
++void exmodem_wwan_exit(struct exmodem *md)
++{
++	struct exmodem_wwan *ww = md->frontend_data;
++
++	exmodem_set_frontend(md, NULL);
++	cancel_work_sync(&ww->crash_work);
++	wwan_unregister_ops(md->dev);
++	exmodem_wwan_remove_ports(ww);
++}

@@ -1,0 +1,137 @@
+From 10b7f1efb7aec0e3cbed91df45b01e9e7d66ae7d Mon Sep 17 00:00:00 2001
+From: "Davide Palma (ElDavo)" <github@davidepalma.it>
+Date: Sat, 26 Dec 2026 10:39:11 +0100
+Subject: [PATCH] media: s5p-mfc: let the encoder go on after a drain
+
+V4L2_ENC_CMD_START after a drain only sets the state back to running.
+But the firmware has finished the sequence, and answers the next picture
+with an error (seen with MFC v10.10: error 13), after which the context
+is unusable. Stopping and starting both queues after a drain, the other
+way to go on, leaves the state at MFCINST_FINISHED, and nothing is
+encoded any more.
+
+Close the instance and open a new one in both cases. The stream goes on
+with headers and an IDR picture.
+
+Also accept OUTPUT buffers during the drain. According to the stateful
+encoder interface they wait until the drain is over and the encoder is
+started again; until now VIDIOC_QBUF failed with EIO. So the null frame
+that asks for the remaining pictures is sent even if there are such
+buffers.
+
+Tested on an Exynos 7870 with H.264, HEVC, VP8, MPEG-4 and H.263. The
+change for MFC v5 is not tested.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wa3ghPCZ1QKnLFf4Kt1yuJ
+---
+ .../platform/samsung/s5p-mfc/s5p_mfc_enc.c    | 31 +++++++++++++++----
+ .../platform/samsung/s5p-mfc/s5p_mfc_opr_v5.c |  4 +--
+ .../platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c |  4 +--
+ 3 files changed, 29 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+index 9a526f740..ca5fe16b3 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+@@ -1686,10 +1686,7 @@ static int vidioc_qbuf(struct file *file, void *priv, struct v4l2_buffer *buf)
+ 		return -EIO;
+ 	}
+ 	if (buf->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+-		if (ctx->state == MFCINST_FINISHING) {
+-			mfc_err("Call on QBUF after EOS command\n");
+-			return -EIO;
+-		}
++		/* During a drain it waits until V4L2_ENC_CMD_START. */
+ 		return vb2_qbuf(&ctx->vq_src, NULL, buf);
+ 	} else if (buf->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+ 		return vb2_qbuf(&ctx->vq_dst, NULL, buf);
+@@ -2380,6 +2377,17 @@ static int vidioc_try_encoder_cmd(struct file *file, void *priv,
+ 	return cmd->flags ? -EINVAL : 0;
+ }
+ 
++/*
++ * After a drain the firmware takes no more pictures: it has finished the
++ * sequence. Go on with a new instance, which starts with headers and an IDR.
++ */
++static int s5p_mfc_enc_restart(struct s5p_mfc_ctx *ctx)
++{
++	s5p_mfc_close_mfc_inst(ctx->dev, ctx);
++	ctx->state = MFCINST_INIT;
++	return s5p_mfc_open_mfc_inst(ctx->dev, ctx);
++}
++
+ static int vidioc_encoder_cmd(struct file *file, void *priv,
+ 			      struct v4l2_encoder_cmd *cmd)
+ {
+@@ -2387,6 +2395,8 @@ static int vidioc_encoder_cmd(struct file *file, void *priv,
+ 	struct s5p_mfc_dev *dev = ctx->dev;
+ 	struct s5p_mfc_buf *buf;
+ 	unsigned long flags;
++	bool restart;
++	int ret;
+ 
+ 	switch (cmd->cmd) {
+ 	case V4L2_ENC_CMD_STOP:
+@@ -2421,12 +2431,17 @@ static int vidioc_encoder_cmd(struct file *file, void *priv,
+ 			return -EINVAL;
+ 
+ 		spin_lock_irqsave(&dev->irqlock, flags);
+-		if (ctx->state == MFCINST_FINISHED ||
+-		    ctx->state == MFCINST_FINISHING)
++		restart = ctx->state == MFCINST_FINISHED;
++		if (ctx->state == MFCINST_FINISHING)
+ 			ctx->state = MFCINST_RUNNING;
+ 		ctx->enc_last_pending = false;
+ 		spin_unlock_irqrestore(&dev->irqlock, flags);
+ 		vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
++		if (restart) {
++			ret = s5p_mfc_enc_restart(ctx);
++			if (ret)
++				return ret;
++		}
+ 		if (s5p_mfc_ctx_ready(ctx))
+ 			set_work_bit_irqsave(ctx);
+ 		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
+@@ -2728,6 +2743,10 @@ static int s5p_mfc_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(q);
+ 	struct s5p_mfc_dev *dev = ctx->dev;
+ 
++	/* The queues were stopped after a drain, and start again. */
++	if (ctx->state == MFCINST_FINISHED && s5p_mfc_enc_restart(ctx))
++		return -EIO;
++
+ 	if (IS_MFCV6_PLUS(dev) &&
+ 			(q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)) {
+ 
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v5.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v5.c
+index 365f552e6..ef3c41415 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v5.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v5.c
+@@ -1209,8 +1209,8 @@ static int s5p_mfc_run_enc_frame(struct s5p_mfc_ctx *ctx)
+ 		mfc_debug(2, "no dst buffers\n");
+ 		return -EAGAIN;
+ 	}
+-	if (list_empty(&ctx->src_queue)) {
+-		/* send null frame */
++	if (list_empty(&ctx->src_queue) || ctx->state == MFCINST_FINISHING) {
++		/* send null frame: what was queued during the drain waits */
+ 		s5p_mfc_set_enc_frame_buffer_v5(ctx, dev->dma_base[BANK_R_CTX],
+ 						dev->dma_base[BANK_R_CTX], 0);
+ 		src_mb = NULL;
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+index 5be069e91..7fdcfae33 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+@@ -2077,8 +2077,8 @@ static inline int s5p_mfc_run_enc_frame(struct s5p_mfc_ctx *ctx)
+ 		return -EAGAIN;
+ 	}
+ 
+-	if (list_empty(&ctx->src_queue)) {
+-		/* send null frame */
++	if (list_empty(&ctx->src_queue) || ctx->state == MFCINST_FINISHING) {
++		/* send null frame: what was queued during the drain waits */
+ 		s5p_mfc_set_enc_frame_buffer_v6(ctx, 0, 0, 0);
+ 		src_mb = NULL;
+ 	} else {
