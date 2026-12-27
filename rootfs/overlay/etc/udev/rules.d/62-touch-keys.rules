@@ -1,0 +1,2 @@
+# Recent apps is printed on the left and back on the right, the reverse of the driver's default.
+SUBSYSTEM=="i2c", DRIVER=="stmfts", ATTR{key_swap}="1"
