@@ -1,0 +1,4 @@
+Explanation: WirePlumber from backports, to go with the newer PipeWire.
+Package: src:wireplumber
+Pin: release n=trixie-backports
+Pin-Priority: 500

@@ -24,6 +24,7 @@ repos=()
 if [ "$VARIANT" = console ]; then
     kind=console
 else
+    repos+=("deb $MIRROR trixie-backports main")
     for p in mesa libcamera; do
         [ -f "/debs/$p/Packages" ] || continue
         patched+=("$p")
@@ -36,6 +37,7 @@ if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
     mmdebstrap --mode=root --arch=arm64 --variant=minbase \
         --components=main,contrib,non-free-firmware --include="$packages" \
         --skip=download/empty,essential/unlink,cleanup/apt/cache \
+        --setup-hook='[ "$VARIANT" = console ] || { mkdir -p "$1/etc/apt/preferences.d"; cp /repo/rootfs/overlay-desktop/etc/apt/preferences.d/* "$1/etc/apt/preferences.d/"; }' \
         --setup-hook='mkdir -p "$1/var/cache/apt/archives"; find /cache -maxdepth 1 -name "*.deb" -exec cp -t "$1/var/cache/apt/archives" {} +' \
         --customize-hook='find "$1/var/cache/apt/archives" -maxdepth 1 -name "*.deb" -exec cp -n -t /cache {} +; rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/*' \
         --customize-hook='find "$1/etc/apt" -name "*.list" -exec sed -i "\|copy:/debs|d" {} +' \
