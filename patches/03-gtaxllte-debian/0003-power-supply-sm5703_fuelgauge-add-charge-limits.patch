@@ -1,0 +1,191 @@
+From d255f32b626dfe6ff0ad6e4bde54fb2f7364d025 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Sun, 27 Dec 2026 16:27:22 +0200
+Subject: [PATCH] power: supply: sm5703_fuelgauge: add charge limits
+
+Let userspace choose the levels at which charging stops and starts again,
+as on many laptops. The gauge knows the level and the charger can pause,
+so the periodic check stops or restarts the charger. It does not run in
+suspend, where the last state stays.
+---
+ drivers/power/supply/sm5703_fuelgauge.c | 103 +++++++++++++++++++++++-
+ 1 file changed, 101 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/sm5703_fuelgauge.c b/drivers/power/supply/sm5703_fuelgauge.c
+index 8cbc7a417..22161d8b4 100644
+--- a/drivers/power/supply/sm5703_fuelgauge.c
++++ b/drivers/power/supply/sm5703_fuelgauge.c
+@@ -171,6 +171,11 @@ struct sm5703_fg {
+ 
+ 	unsigned int alert_soc;
+ 
++	/* Charge limits in percent; charge_held is set between them. */
++	unsigned int charge_start;
++	unsigned int charge_end;
++	bool charge_held;
++
+ 	/* Last readings, in mV / mA, used by the IOCV correction. */
+ 	int voltage;
+ 	int prev_voltage;
+@@ -850,11 +855,73 @@ static irqreturn_t sm5703_fg_irq_thread(int irq, void *data)
+ 	return IRQ_HANDLED;
+ }
+ 
++static int sm5703_fg_hold_charge(struct sm5703_fg *fg, bool hold)
++{
++	union power_supply_propval val = {
++		.intval = hold ? POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
++				 POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO,
++	};
++	struct power_supply *charger;
++	int ret;
++
++	charger = power_supply_get_by_reference(dev_fwnode(fg->dev),
++						"power-supplies");
++	if (IS_ERR(charger))
++		return PTR_ERR(charger);
++	if (!charger)
++		return -ENODEV;
++
++	ret = power_supply_set_property(charger,
++					POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
++					&val);
++	power_supply_put(charger);
++
++	return ret;
++}
++
++/*
++ * The charger has no notion of the battery level, so stop and restart it
++ * from here. Only a change of state is written, which leaves the charger's
++ * own charge_behaviour usable while no limit is set.
++ */
++static void sm5703_fg_apply_limits(struct sm5703_fg *fg)
++{
++	unsigned int start, end;
++	int ret, capacity;
++	bool hold;
++
++	mutex_lock(&fg->lock);
++	ret = sm5703_fg_get_capacity(fg, &capacity);
++	end = fg->charge_end;
++	start = fg->charge_start ? min(fg->charge_start, end) : end;
++	mutex_unlock(&fg->lock);
++	if (ret)
++		return;
++
++	if (end >= 100 || capacity < start)
++		hold = false;
++	else if (capacity >= end)
++		hold = true;
++	else
++		return;
++
++	if (hold == fg->charge_held)
++		return;
++
++	ret = sm5703_fg_hold_charge(fg, hold);
++	if (ret)
++		dev_warn_ratelimited(fg->dev, "failed to %s charging: %d\n",
++				     hold ? "stop" : "restart", ret);
++	else
++		fg->charge_held = hold;
++}
++
+ static void sm5703_fg_poll_work(struct work_struct *work)
+ {
+ 	struct sm5703_fg *fg = container_of(to_delayed_work(work),
+ 					    struct sm5703_fg, poll_work);
+ 
++	sm5703_fg_apply_limits(fg);
+ 	power_supply_changed(fg->psy);
+ 	queue_delayed_work(system_freezable_power_efficient_wq, &fg->poll_work,
+ 			   SM5703_FG_POLL_INTERVAL);
+@@ -1031,6 +1098,12 @@ static int sm5703_fg_get_property(struct power_supply *psy,
+ 		}
+ 		val->intval = fg->info->voltage_min_design_uv;
+ 		break;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		val->intval = fg->charge_start;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		val->intval = fg->charge_end;
++		break;
+ 	default:
+ 		ret = -EINVAL;
+ 		break;
+@@ -1057,6 +1130,20 @@ static int sm5703_fg_set_property(struct power_supply *psy,
+ 		ret = sm5703_fg_set_alert_soc(fg, val->intval);
+ 		mutex_unlock(&fg->lock);
+ 		return ret;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		if (val->intval < 0 || val->intval > 100)
++			return -EINVAL;
++
++		mutex_lock(&fg->lock);
++		if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD)
++			fg->charge_start = val->intval;
++		else
++			fg->charge_end = val->intval;
++		mutex_unlock(&fg->lock);
++		mod_delayed_work(system_freezable_power_efficient_wq,
++				 &fg->poll_work, 0);
++		return 0;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1065,7 +1152,14 @@ static int sm5703_fg_set_property(struct power_supply *psy,
+ static int sm5703_fg_property_is_writeable(struct power_supply *psy,
+ 					   enum power_supply_property psp)
+ {
+-	return psp == POWER_SUPPLY_PROP_CAPACITY_ALERT_MIN;
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CAPACITY_ALERT_MIN:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		return 1;
++	default:
++		return 0;
++	}
+ }
+ 
+ static enum power_supply_property sm5703_fg_props[] = {
+@@ -1074,6 +1168,8 @@ static enum power_supply_property sm5703_fg_props[] = {
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_CAPACITY_ALERT_MIN,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_VOLTAGE_AVG,
+ 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
+@@ -1193,6 +1289,8 @@ static int sm5703_fg_probe(struct i2c_client *client)
+ 
+ 	fg->dev = dev;
+ 	fg->alert_soc = 2;
++	fg->charge_end = 100;
++	INIT_DEFERRABLE_WORK(&fg->poll_work, sm5703_fg_poll_work);
+ 	i2c_set_clientdata(client, fg);
+ 
+ 	ret = devm_mutex_init(dev, &fg->lock);
+@@ -1282,7 +1380,6 @@ static int sm5703_fg_probe(struct i2c_client *client)
+ 			return dev_err_probe(dev, ret, "failed to request IRQ\n");
+ 	}
+ 
+-	INIT_DEFERRABLE_WORK(&fg->poll_work, sm5703_fg_poll_work);
+ 	queue_delayed_work(system_freezable_power_efficient_wq, &fg->poll_work,
+ 			   SM5703_FG_POLL_INTERVAL);
+ 
+@@ -1294,6 +1391,8 @@ static void sm5703_fg_remove(struct i2c_client *client)
+ 	struct sm5703_fg *fg = i2c_get_clientdata(client);
+ 
+ 	cancel_delayed_work_sync(&fg->poll_work);
++	if (fg->charge_held)
++		sm5703_fg_hold_charge(fg, false);
+ 
+ 	if (fg->info)
+ 		power_supply_put_battery_info(fg->psy, fg->info);
+-- 
+2.47.3
+
