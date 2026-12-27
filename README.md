@@ -27,11 +27,13 @@ The KDE image has not been tried on a tablet yet.
 | Touchscreen, touch keys, Home and volume buttons | works |
 | Screen, GPU, GNOME | works; Firefox needs the patched Mesa, see below |
 | Wi-Fi, Bluetooth | works |
-| Speakers | works |
-| Headphones, microphones, headset calls, cameras | set up, not tested |
-| Rear camera focus | does not respond |
-| Hardware video decoding | the driver loads the open firmware, not tested in programs |
-| LTE, GPS | kernel drivers only; the programs they need are not included yet |
+| Speakers, built-in microphone | works |
+| Front and rear camera, rear autofocus | works with the patched libcamera, see below; the colours are not calibrated |
+| Battery charge limit | can be switched on, see below; not tested through a full charge yet |
+| LTE data, SMS, phone calls, SIM PIN | included, not tested on Linux yet; calls have no sound, see below |
+| GPS | included, not tested on Linux yet |
+| Headphones, headset microphone, headset calls | set up, not tested |
+| Hardware video decoding | the driver loads the open firmware; Firefox cannot use it yet |
 
 There is no charging screen: the tablet starts Linux whenever it is powered on.
 
@@ -90,6 +92,69 @@ The desktop images carry Debian's Mesa from backports, rebuilt with the fixes in
 `/etc/apt/preferences.d/mesa-t585` keeps apt from replacing it. Once Debian has the fixes, delete that
 file and run `sudo apt update && sudo apt full-upgrade`.
 
+### Cameras and sound
+
+The desktop images carry these packages from Debian's backports:
+
+- libcamera 0.8.0, rebuilt with `libcamera/patches`: support for this tablet's camera interface, and
+  an autofocus series that libcamera is still reviewing.
+- PipeWire 1.6.9, rebuilt for that libcamera with `libcamera/pipewire-patches`.
+- WirePlumber, unchanged.
+
+`/etc/libcamera/configuration.yaml` makes libcamera process the picture on four processor cores
+instead of the graphics chip, which has only one core and is busy with the desktop.
+
+`/etc/apt/preferences.d/libcamera-t585` keeps apt from replacing the first two. Once Debian supports
+the cameras, delete that file and run `sudo apt update && sudo apt full-upgrade`. WirePlumber is
+updated from backports as usual.
+
+### Phone, messages and mobile data
+
+Put in a SIM and start the tablet. NetworkManager handles mobile data and asks for the SIM's PIN.
+GNOME has Calls and Chats for calls and SMS, KDE has Dialer and Spacebar. On the console:
+
+```sh
+mmcli -m any                      # state, signal, operator
+sudo nmcli connection add type gsm ifname '*' con-name mobile apn YOUR-APN
+```
+
+- **Calls have no sound yet.** They connect and ring, but nobody hears anything.
+- Calls use the carrier's 2G or 3G network. Where only 4G is left, they do not work: VoLTE is not
+  supported.
+- An SMS is saved on the tablet before the network is told that it arrived. MMS is not set up.
+
+How it works: `shannond` drives the modem. `t585-mm` shows it to the desktop the way ModemManager
+does, and runs in place of ModemManager, so USB modems are not supported. On the first start
+`t585-modem-prepare` copies the modem's firmware from the tablet's `RADIO` partition and its data from
+`EFS`. It only reads `EFS`. The copy in `/var/lib/t585-modem` holds the tablet's IMEI: never
+publish it, or an image of a tablet that has been started.
+
+### GPS
+
+Programs that ask geoclue for the location get it from the tablet's own receiver, which runs only
+while one asks. It works without a SIM. The first position takes longest, near a window or outside: the
+receiver has to collect the satellites' orbits first, and saves them for the next time. Nothing is
+downloaded for it.
+
+### Buttons
+
+In GNOME, Home opens the app grid and the recent apps key shows the open windows. The back key sends
+the normal Back key, which only some programs use.
+
+### Battery charge limit
+
+For a tablet that stays plugged in: charging stops at 80% and starts again below 75%. In GNOME, switch
+on battery health preservation in Settings → Power. Without a desktop, set it by hand as root; it is
+lost at a reboot:
+
+```sh
+cd /sys/class/power_supply/sm5703-fuelgauge
+echo 80 > charge_control_end_threshold
+echo 75 > charge_control_start_threshold
+```
+
+The kernel enforces the limit, so it does not work while the tablet sleeps.
+
 ## Build
 
 With Nix and Docker:
@@ -107,6 +172,9 @@ registry cache, with a trailing slash.
 
 `scripts/build-mesa.sh out/mesa` builds the patched Mesa and needs an arm64 machine. Pass the result as
 `MESA=out/mesa` when building a desktop; without it the image gets Debian's own Mesa.
+`scripts/build-libcamera.sh out/libcamera` and `LIBCAMERA=out/libcamera` do the same for libcamera and
+PipeWire, and `scripts/build-modem.sh out/modem` and `MODEM=out/modem` for the modem and GPS programs,
+which every variant uses.
 
 GitHub builds all images on every push to `main` and on pull requests. A `v*` tag publishes them as
 a release.
@@ -121,6 +189,8 @@ a release.
 | `initramfs/` | finds the root filesystem, on microSD first, then internal storage |
 | `rootfs/` | Debian package lists (`variants/`, `desktop-packages`), configuration (`overlay*/`) and extra files (`files.conf`) |
 | `mesa/` | graphics library patches and build |
+| `libcamera/` | camera library and PipeWire patches and build |
+| `modem/` | modem and GPS programs: pinned sources, a patch, our own programs (`src/`) and services (`files/`) |
 | `scripts/` | the build steps |
 
 ## Credits
@@ -132,9 +202,19 @@ a release.
   work in `patches/02-gtaxllte-eldavoo`.
 - Mesa patches: Alessandro Fontana, Davide Palma (ElDavo) and shai8tei, from
   [gtaxlwifi-lineageos](https://github.com/alessandro-fontana/gtaxlwifi-lineageos).
+- libcamera autofocus patches: Milan Zamazal, from the
+  [libcamera mailing list](https://patchwork.libcamera.org/series/6435/mbox/).
+- PipeWire patch for libcamera 0.8: Barnabás Pőcze, from
+  [PipeWire](https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/15c4a92ceae560a4e8c6c14b8c338db075860a57).
 - [open-exynos-mfc](https://github.com/ElDavoo/open-exynos-mfc), the video codec firmware, by Davide Palma.
-- The sound routing is from Alessandro Fontana's
-  [device tree](https://github.com/alessandro-fontana/android_device_samsung_gtaxlwifi).
+- [shannond](https://github.com/ElDavoo/hardware_samsung_shannond), the modem program, by Martin Štrobl
+  and Davide Palma, with [libsamsung-ipc](https://github.com/ElDavoo/external_libsamsung-ipc) by
+  the Replicant project's authors and Martin Štrobl.
+- [open-exynos-gnss](https://github.com/ElDavoo/open-exynos-gnss) and its
+  [firmware](https://github.com/ElDavoo/open-exynos-gnss-firmware), the GPS receiver, by Davide Palma. It
+  uses [RTKLIB](https://github.com/rtklibexplorer/RTKLIB) by T. Takasu and others.
+- [s21-modem](https://github.com/PhialsBasement/s21-modem) by PhialsBasement showed how to put such a modem
+  on the desktop in place of ModemManager. `t585-mm` follows that idea; none of its code is used.
 - Martin Štrobl, Shigeaki Asai, Isaac J. Manjarres, Matt Sullivan and Lee Jones: patches in those series.
 
 Each patch names its author and its original commit.
@@ -146,9 +226,11 @@ GPL-2.0-only, see [LICENSE](LICENSE), except where a file says otherwise:
 - `boot/gtaxl_bootimg.py` is from the LineageOS Project, under
   [Apache-2.0](LICENSES/Apache-2.0.txt).
 - `mesa/patches` changes Mesa and is under its MIT license. The video firmware is MIT too.
-- `boot/stub.dts` and the values in `tablet-sound` are from
-  [Alessandro Fontana's device tree](https://github.com/alessandro-fontana/android_device_samsung_gtaxlwifi),
-  which states no license.
+- `libcamera/patches` changes libcamera and is under its LGPL-2.1-or-later license.
+  `libcamera/pipewire-patches` changes PipeWire and is under its MIT license.
+- `modem/`: shannond, `modem/patches`, `t585-mm` and the SMS code are GPL-2.0-or-later. The GPS receiver
+  and firmware are MIT, RTKLIB is BSD-2-Clause. Every release has their exact sources in
+  `t585-modem_*.sources.tar.xz`.
 - Some files added by the kernel patches carry their own GPL-compatible license line.
 
 The images also contain Debian packages under their own licenses, and Wi-Fi and Bluetooth firmware
