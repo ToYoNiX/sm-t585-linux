@@ -1160,8 +1160,12 @@ static void voice_method(struct object *o, const char *member, GVariant *args, G
 			char line[32];
 
 			g_snprintf(line, sizeof(line), "call hangup %d", c->call->id);
-			if (c->call->id)
+			if (c->call->id) {
 				ask(line, NULL, NULL, NULL);
+			} else if (c->call->dialled && c->call->state != TERMINATED) {
+				ask("call hangup", NULL, NULL, NULL);
+				call_over(c, 4);
+			}
 		}
 		done(inv);
 	} else {
@@ -1297,16 +1301,35 @@ static gboolean complete(struct stored *s)
 	return TRUE;
 }
 
-/* TRUE: a part of a message, or of one shown already */
-static gboolean take(const char *file, const char *pdu, gint64 arrived)
+/* Shown as well, so that it can be deleted */
+static void unreadable(const char *file, gint64 arrived)
+{
+	struct object *o = sms_new("Unknown", "[a message of a kind that cannot be shown]");
+	char *time = iso_time(arrived, 0);
+
+	o->sms->in = TRUE;
+	g_ptr_array_add(o->sms->files, g_strdup(file));
+	set(o, MM ".Sms", "Timestamp", g_variant_new_string(time));
+	set(o, MM ".Sms", "PduType", g_variant_new_uint32(1));
+	set(o, MM ".Sms", "State", g_variant_new_uint32(SMS_RECEIVED));
+	set(o, MM ".Sms", "DeliveryState", g_variant_new_uint32(0x100));
+	g_free(time);
+	sms_show(o, TRUE);
+}
+
+static void take(const char *file, const char *pdu, gint64 arrived)
 {
 	GByteArray *b = unhex(pdu);
 	struct sms_part *p = sms_decode(b->data, b->len);
 	struct stored *s;
 
 	g_byte_array_unref(b);
-	if (!p)
-		return FALSE;
+	parts_kept++;
+	if (!p) {
+		g_message("a message of an unknown kind");
+		unreadable(file, arrived);
+		return;
+	}
 	s = g_new0(struct stored, 1);
 	s->file = g_strdup(file);
 	s->pdu = g_strdup(pdu);
@@ -1318,9 +1341,7 @@ static gboolean take(const char *file, const char *pdu, gint64 arrived)
 		p->ref = 0x80000000u + single++;
 	}
 	g_ptr_array_add(waiting, s);
-	parts_kept++;
 	complete(s);
-	return TRUE;
 }
 
 static void sms_arrived(const char *pdu)
@@ -1354,8 +1375,7 @@ static void sms_arrived(const char *pdu)
 		tell("sms ack full");
 	} else {
 		tell("sms ack ok");
-		if (!take(file, pdu, now / G_USEC_PER_SEC))
-			g_message("a message of an unknown kind, kept as %s", name);
+		take(file, pdu, now / G_USEC_PER_SEC);
 	}
 	g_free(sum);
 	g_free(name);
