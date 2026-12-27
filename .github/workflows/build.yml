@@ -40,8 +40,25 @@ jobs:
           name: modules
           path: out/modroot.tar
 
+  mesa:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: out/mesa
+          key: mesa-${{ hashFiles('mesa/**', 'scripts/build-mesa.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-mesa.sh out/mesa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mesa
+          path: out/mesa
+
   rootfs:
-    needs: kernel
+    needs: [kernel, mesa]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
@@ -54,8 +71,12 @@ jobs:
         with:
           name: modules
           path: out
+      - uses: actions/download-artifact@v8
+        with:
+          name: mesa
+          path: out/mesa
       - run: tar -C out -xf out/modroot.tar
-      - run: FRESH=1 scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
+      - run: FRESH=1 MESA=out/mesa scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
       - run: zstd -T0 -10 --rm out/rootfs-${{ matrix.variant }}.img
       - uses: actions/upload-artifact@v7
         with:
@@ -73,8 +94,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: out
+          pattern: "{boot,rootfs-*}"
           merge-multiple: true
-      - run: rm out/modroot.tar && cd out && sha256sum * > SHA256SUMS
+      - run: cd out && sha256sum * > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

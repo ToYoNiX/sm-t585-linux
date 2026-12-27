@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # build-rootfs.sh <variant> <kernel output dir> <rootfs.img>
 # FRESH=1           reinstall Debian instead of using the cached installation
+# MESA=<dir>        output of build-mesa.sh, for the desktops
 # BOARD_BIN=<file>  Wi-Fi calibration of the tablet (bdwlan30.bin), not in this repository
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,7 +16,8 @@ mkdir -p "$(dirname "$img")" "$cache"
 args=(--rm --privileged
     -v "$repo:/repo:ro" -v "$kout/modroot:/modroot:ro" -v "$(dirname "$img"):/out" -v "$cache:/cache"
     -e VARIANT="$variant" -e FRESH="${FRESH:-0}" -e IMG="$(basename "$img")" -e OWNER="$(id -u):$(id -g)"
-    -e MIRROR="${MIRROR:-http://deb.debian.org/debian}")
+    -e MIRROR="${MIRROR:-http://deb.debian.org/debian}" -e SECURITY="${SECURITY:-http://security.debian.org/debian-security}")
+[ -z "${MESA:-}" ] || args+=(-v "$(realpath "$MESA"):/mesa:ro")
 [ -z "${BOARD_BIN:-}" ] || args+=(-v "$(realpath "$BOARD_BIN"):/board.bin:ro")
 docker build -q -t sm-t585-rootfs --build-arg REGISTRY="${REGISTRY:-}" "$repo/rootfs" >/dev/null
 docker run "${args[@]}" sm-t585-rootfs bash /repo/rootfs/build-in-container.sh

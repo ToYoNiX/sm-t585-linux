@@ -1,0 +1,5 @@
+iio-sensor-proxy rtkit power-profiles-daemon avahi-daemon libnss-mdns
+firefox-esr fonts-noto-color-emoji fonts-symbola
+libcamera-ipa libspa-0.2-libcamera gstreamer1.0-libcamera
+gstreamer1.0-libav gstreamer1.0-plugins-ugly
+ntfs-3g exfatprogs

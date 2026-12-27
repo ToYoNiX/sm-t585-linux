@@ -16,9 +16,16 @@ fi
 
 root=/tmp/root
 lists=(/repo/rootfs/variants/console)
-[ "$VARIANT" = console ] || lists+=("/repo/rootfs/variants/$VARIANT")
+[ "$VARIANT" = console ] || lists+=(/repo/rootfs/desktop-packages "/repo/rootfs/variants/$VARIANT")
 packages=$(cat "${lists[@]}" | tr -s ' \n' ',' | sed 's/,$//')
-base=/cache/base-$VARIANT-$(echo "$packages" | sha256sum | cut -c1-16).tar
+kind=desktop
+mesa=()
+if [ "$VARIANT" = console ]; then
+    kind=console
+elif [ -f /mesa/Packages ]; then
+    mesa=("deb [trusted=yes] copy:/mesa ./")
+fi
+base=/cache/base-$VARIANT-$( (echo "$packages"; cat /mesa/Packages 2>/dev/null || true) | sha256sum | cut -c1-16).tar
 mkdir -p "$root"
 if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
     mmdebstrap --mode=root --arch=arm64 --variant=minbase \
@@ -26,12 +33,27 @@ if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
         --skip=download/empty,essential/unlink,cleanup/apt/cache \
         --setup-hook='mkdir -p "$1/var/cache/apt/archives"; find /cache -maxdepth 1 -name "*.deb" -exec cp -t "$1/var/cache/apt/archives" {} +' \
         --customize-hook='find "$1/var/cache/apt/archives" -maxdepth 1 -name "*.deb" -exec cp -n -t /cache {} +; rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/*' \
-        --format=tar trixie "$base.new" "$MIRROR"
+        --customize-hook='find "$1/etc/apt" -name "*.list" -exec sed -i "\|copy:/mesa|d" {} +' \
+        --format=tar trixie "$base.new" "deb $MIRROR trixie main contrib non-free-firmware" \
+        "deb $MIRROR trixie-updates main contrib non-free-firmware" \
+        "deb $SECURITY trixie-security main contrib non-free-firmware" "${mesa[@]}"
     mv "$base.new" "$base"
 fi
 tar -C "$root" --xattrs --xattrs-include='*' --numeric-owner --exclude='./dev/*' -xpf "$base"
 
-tar -C /repo/rootfs/overlay --owner=0 --group=0 --mode=u=rwX,go=rX -c . | tar -C "$root" -xp --no-overwrite-dir
+for o in overlay "overlay-$kind"; do
+    tar -C "/repo/rootfs/$o" --owner=0 --group=0 --mode=u=rwX,go=rX -c . | tar -C "$root" -xp --no-overwrite-dir
+done
+if [ "${#mesa[@]}" = 0 ]; then rm -f "$root/etc/apt/preferences.d/mesa-t585"; fi
+grep -v '^#' /repo/rootfs/files.conf | while read -r sum url path; do
+    [ -f "/cache/$sum" ] || curl -fsSL --retry 3 -o "/cache/$sum" "$url"
+    echo "$sum  /cache/$sum" | sha256sum -c --quiet
+    install -D -m 644 "/cache/$sum" "$root$path"
+done
+if [ "${#mesa[@]}" != 0 ] && ! grep -qE '^Version: .*\+t585' "$root/var/lib/dpkg/status"; then
+    echo "$VARIANT: the patched Mesa is not installed" >&2
+    exit 1
+fi
 chmod 600 "$root"/etc/NetworkManager/system-connections/*
 mkdir -p "$root/usr/lib/modules"
 cp -a --no-preserve=ownership /modroot/lib/modules/. "$root/usr/lib/modules/"
@@ -42,7 +64,8 @@ fi
 
 chroot "$root" useradd -m -s /bin/bash -G sudo,audio,video,render,input,netdev,plugdev debian
 echo debian:debian | chroot "$root" chpasswd
-chroot "$root" systemctl enable NetworkManager systemd-resolved systemd-timesyncd ssh usb-network ssh-hostkeys
+chroot "$root" systemctl enable NetworkManager systemd-resolved systemd-timesyncd ssh usb-network ssh-hostkeys tablet-sound
+echo LANG=en_US.UTF-8 > "$root/etc/locale.conf"
 ln -sf /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 
 if [ "$VARIANT" != console ] && [ ! -L "$root/etc/systemd/system/display-manager.service" ]; then

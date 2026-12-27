@@ -17,7 +17,7 @@ downloaded from kernel.org and patched during the build.
 | `rootfs-gnome.img` | the console image plus Debian's `task-gnome-desktop` |
 | `rootfs-kde.img` | the console image plus Debian's `task-kde-desktop` |
 
-The GNOME and KDE images have not been tried on a tablet yet.
+The KDE image has not been tried on a tablet yet.
 
 ## What works
 
@@ -25,11 +25,12 @@ The GNOME and KDE images have not been tried on a tablet yet.
 |---|---|
 | Boot, internal storage, USB network, SSH | works |
 | Touchscreen, touch keys, Home and volume buttons | works |
-| Screen | detected by the kernel |
-| Wi-Fi | finds networks; needs a calibration file, see below |
-| Bluetooth, GPU, sound, cameras | drivers load, not tested |
+| Screen, GPU, GNOME | works; Firefox needs the patched Mesa, see below |
+| Wi-Fi, Bluetooth | works |
+| Speakers | works |
+| Headphones, microphones, headset calls, cameras | set up, not tested |
 | Rear camera focus | does not respond |
-| Video decoding | firmware missing |
+| Hardware video decoding | the driver loads the open firmware, not tested in programs |
 | LTE, GPS | kernel drivers only; the programs they need are not included yet |
 
 There is no charging screen: the tablet starts Linux whenever it is powered on.
@@ -78,9 +79,16 @@ a key. Root cannot log in.
 
 ### Wi-Fi calibration
 
-The calibration file belongs to Samsung and is not in this repository or its images. Take
-`bdwlan30.bin` from your own tablet's Android firmware and copy it to
+Wi-Fi works without it. The calibration file belongs to Samsung and is not in this repository or its
+images. To use your own, take
+`bdwlan30.bin` from the tablet's Android firmware and copy it to
 `/usr/lib/firmware/ath10k/QCA9377/hw1.0/board.bin`. For local builds, pass it as `BOARD_BIN`.
+
+### Mesa
+
+The desktop images carry Debian's Mesa from backports, rebuilt with the fixes in `mesa/patches`.
+`/etc/apt/preferences.d/mesa-t585` keeps apt from replacing it. Once Debian has the fixes, delete that
+file and run `sudo apt update && sudo apt full-upgrade`.
 
 ## Build
 
@@ -97,6 +105,9 @@ scripts/build-rootfs.sh console out/kernel out/rootfs-console.img
 `FRESH=1` reinstalls Debian instead of using the cached installation. `REGISTRY` sets a Docker
 registry cache, with a trailing slash.
 
+`scripts/build-mesa.sh out/mesa` builds the patched Mesa and needs an arm64 machine. Pass the result as
+`MESA=out/mesa` when building a desktop; without it the image gets Debian's own Mesa.
+
 GitHub builds all images on every push to `main` and on pull requests. A `v*` tag publishes them as
 a release.
 
@@ -108,7 +119,8 @@ a release.
 | `kernel.conf`, `configs/` | kernel version, checksum and configuration |
 | `boot/` | boot image tool, command line and loader patch |
 | `initramfs/` | finds the root filesystem, on microSD first, then internal storage |
-| `rootfs/` | Debian package lists (`variants/`) and configuration (`overlay/`) |
+| `rootfs/` | Debian package lists (`variants/`, `desktop-packages`), configuration (`overlay*/`) and extra files (`files.conf`) |
+| `mesa/` | graphics library patches and build |
 | `scripts/` | the build steps |
 
 ## Credits
@@ -118,6 +130,11 @@ a release.
   [loader](https://github.com/alessandro-fontana/android_external_gtaxl-loader) and the boot image tool.
 - [Davide Palma (ElDavo)](https://github.com/ElDavoo/linux-exynos7870): the SM-T585, modem and GNSS
   work in `patches/02-gtaxllte-eldavoo`.
+- Mesa patches: Alessandro Fontana, Davide Palma (ElDavo) and shai8tei, from
+  [gtaxlwifi-lineageos](https://github.com/alessandro-fontana/gtaxlwifi-lineageos).
+- [open-exynos-mfc](https://github.com/ElDavoo/open-exynos-mfc), the video codec firmware, by Davide Palma.
+- The sound routing is from Alessandro Fontana's
+  [device tree](https://github.com/alessandro-fontana/android_device_samsung_gtaxlwifi).
 - Martin Štrobl, Shigeaki Asai, Isaac J. Manjarres, Matt Sullivan and Lee Jones: patches in those series.
 
 Each patch names its author and its original commit.
@@ -128,7 +145,8 @@ GPL-2.0-only, see [LICENSE](LICENSE), except where a file says otherwise:
 
 - `boot/gtaxl_bootimg.py` is from the LineageOS Project, under
   [Apache-2.0](LICENSES/Apache-2.0.txt).
-- `boot/stub.dts` is from
+- `mesa/patches` changes Mesa and is under its MIT license. The video firmware is MIT too.
+- `boot/stub.dts` and the values in `tablet-sound` are from
   [Alessandro Fontana's device tree](https://github.com/alessandro-fontana/android_device_samsung_gtaxlwifi),
   which states no license.
 - Some files added by the kernel patches carry their own GPL-compatible license line.

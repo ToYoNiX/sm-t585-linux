@@ -1,0 +1,32 @@
+#!/bin/sh
+# Routes the sound card to the speakers, the headphones and the microphones.
+# Values from audio.gtaxlwifi.xml, (C) The LineageOS Project, by Alessandro Fontana:
+# https://github.com/alessandro-fontana/android_device_samsung_gtaxlwifi
+# The kernel switches between speakers and headphones by itself.
+err=0
+set_ctl() { amixer -q -c gtaxlwifi cset "name=$1" "$2" >/dev/null || { echo "failed: $1" >&2; err=1; }; }
+
+set_ctl 'DAC1 Playback Volume' 175
+set_ctl 'DAC L1 Mux' 'IF1 DAC1'
+set_ctl 'DAC R1 Mux' 'IF1 DAC1'
+set_ctl 'DAC L2 Source' 'Stereo DAC Mixer'
+set_ctl 'DAC R2 Source' 'Stereo DAC Mixer'
+for c in 'DAC1 Playback' 'DAC1 MIXL DAC1' 'DAC1 MIXR DAC1' \
+    'Stereo DAC MIXL DAC L1' 'Stereo DAC MIXR DAC R1' 'SPK MIXL DAC L2' 'SPK MIXR DAC R2' \
+    'SPKVOL L' 'SPKVOL R' 'SPO L MIX SPKVOL L' 'SPO R MIX SPKVOL R' 'SPO Playback' \
+    'HPO L Playback' 'HPO R Playback'; do
+    set_ctl "$c Switch" on
+done
+set_ctl 'Speaker Playback Volume' 31
+set_ctl 'Headphone Playback Volume' 31
+set_ctl 'RCV Switch' off
+
+set_ctl 'Stereo1 ADC Source' ADC1
+set_ctl 'Stereo1 ADC1 Source' ADC
+set_ctl 'IN1 Boost Volume' 53
+set_ctl 'IN3 Boost Volume' 53
+for c in 'RECMIX1L BST1' 'RECMIX1R BST1' 'RECMIX1L BST3' 'RECMIX1R BST3' \
+    'Stereo1 ADC MIXL ADC1' 'Stereo1 ADC MIXR ADC1'; do
+    set_ctl "$c Switch" on
+done
+exit $err

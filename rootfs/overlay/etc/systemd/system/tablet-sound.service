@@ -1,0 +1,10 @@
+[Unit]
+Description=Sound routing of the tablet
+After=sound.target alsa-restore.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tablet-sound
+
+[Install]
+WantedBy=sound.target
