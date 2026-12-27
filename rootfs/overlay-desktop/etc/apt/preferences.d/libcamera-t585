@@ -1,0 +1,5 @@
+Explanation: libcamera with support for this tablet's cameras, keep it over Debian's.
+Explanation: Once Debian supports them: delete this file, then apt full-upgrade.
+Package: src:libcamera
+Pin: version /[+]t585/
+Pin-Priority: 1001

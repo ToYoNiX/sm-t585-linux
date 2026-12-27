@@ -1,0 +1,17 @@
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Sun, 27 Dec 2026 17:00:00 +0200
+Subject: [PATCH] libcamera: simple: Support the Exynos 7870 CSIS
+
+The camera interface only delivers raw Bayer frames, so use the software
+ISP.
+---
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -200,6 +200,7 @@
+ 
+ static const SimplePipelineInfo supportedDevices[] = {
+ 	{ "dcmipp", {}, false },
++	{ "exynos7870-csis", {}, true },
+ 	{ "imx7-csi", { { "pxp", 1 } }, false },
+ 	{ "intel-ipu6", {}, true },
+ 	{ "j721e-csi2rx", {}, true },

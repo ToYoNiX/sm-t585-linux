@@ -57,8 +57,25 @@ jobs:
           name: mesa
           path: out/mesa
 
+  libcamera:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: out/libcamera
+          key: libcamera-${{ hashFiles('libcamera/**', 'scripts/build-libcamera.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-libcamera.sh out/libcamera
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libcamera
+          path: out/libcamera
+
   rootfs:
-    needs: [kernel, mesa]
+    needs: [kernel, mesa, libcamera]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
@@ -75,8 +92,12 @@ jobs:
         with:
           name: mesa
           path: out/mesa
+      - uses: actions/download-artifact@v8
+        with:
+          name: libcamera
+          path: out/libcamera
       - run: tar -C out -xf out/modroot.tar
-      - run: FRESH=1 MESA=out/mesa scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
+      - run: FRESH=1 MESA=out/mesa LIBCAMERA=out/libcamera scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
       - run: zstd -T0 -10 --rm out/rootfs-${{ matrix.variant }}.img
       - uses: actions/upload-artifact@v7
         with:
