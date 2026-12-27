@@ -74,8 +74,25 @@ jobs:
           name: libcamera
           path: out/libcamera
 
+  modem:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: out/modem
+          key: modem-${{ hashFiles('modem/**', 'scripts/build-modem.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-modem.sh out/modem
+      - uses: actions/upload-artifact@v7
+        with:
+          name: modem
+          path: out/modem
+
   rootfs:
-    needs: [kernel, mesa, libcamera]
+    needs: [kernel, mesa, libcamera, modem]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
@@ -96,8 +113,12 @@ jobs:
         with:
           name: libcamera
           path: out/libcamera
+      - uses: actions/download-artifact@v8
+        with:
+          name: modem
+          path: out/modem
       - run: tar -C out -xf out/modroot.tar
-      - run: FRESH=1 MESA=out/mesa LIBCAMERA=out/libcamera scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
+      - run: FRESH=1 MESA=out/mesa LIBCAMERA=out/libcamera MODEM=out/modem scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
       - run: zstd -T0 -10 --rm out/rootfs-${{ matrix.variant }}.img
       - uses: actions/upload-artifact@v7
         with:
@@ -117,6 +138,11 @@ jobs:
           path: out
           pattern: "{boot,rootfs-*}"
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: modem
+          path: sources
+      - run: mv sources/*.sources.tar.xz out/
       - run: cd out && sha256sum * > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env:

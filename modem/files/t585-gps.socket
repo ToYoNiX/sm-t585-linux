@@ -1,0 +1,11 @@
+[Unit]
+Description=GPS positions for the desktop
+ConditionPathExists=/etc/geoclue/geoclue.conf
+
+[Socket]
+ListenStream=/run/t585-gps.sock
+SocketUser=geoclue
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

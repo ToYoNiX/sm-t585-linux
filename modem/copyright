@@ -1,0 +1,39 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Source: https://github.com/ToYoNiX/sm-t585-linux
+Comment: The exact sources of a build are in t585-modem_*.sources.tar.xz next to the package.
+
+Files: usr/sbin/shannond
+Copyright: 2026 Martin Štrobl
+ 2026 Davide Palma (ElDavo)
+ 2026 ToYoNiX
+License: GPL-2.0-or-later
+Comment: https://github.com/ElDavoo/hardware_samsung_shannond with modem/patches.
+ Contains libsamsung-ipc, https://github.com/ElDavoo/external_libsamsung-ipc,
+ GPL-2.0-or-later, by Joerie de Gram, Simon Busch, Paul Kocialkowski, Wolfgang
+ Wiedmeyer, Tony Garnock-Jones, Denis 'GNUtoo' Carikli, Martin Štrobl and others.
+
+Files: usr/libexec/t585-mm
+Copyright: 2026 ToYoNiX
+License: GPL-2.0-or-later
+Comment: The idea of showing such a modem as ModemManager comes from s21-modem,
+ https://github.com/PhialsBasement/s21-modem; none of its code is used.
+
+Files: usr/libexec/t585-gps usr/libexec/t585-modem-prepare
+Copyright: 2026 ToYoNiX
+License: GPL-2.0-only
+Comment: t585-gps contains open-exynos-gnss (MIT, Davide Palma (ElDavo)) and
+ RTKLIB (BSD-2-Clause, T. Takasu and others); their licences are in this directory.
+
+Files: usr/lib/firmware/open-gnss-k140.bin
+Copyright: 2026 Davide Palma (ElDavo)
+License: Expat
+Comment: https://github.com/ElDavoo/open-exynos-gnss-firmware
+
+License: GPL-2.0-or-later
+ On Debian systems the full text is in /usr/share/common-licenses/GPL-2.
+
+License: GPL-2.0-only
+ On Debian systems the full text is in /usr/share/common-licenses/GPL-2.
+
+License: Expat
+ The full text is in LICENSE.open-exynos-gnss-firmware in this directory.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Modem of the tablet
+Before=ModemManager.service
+
+[Service]
+ExecStartPre=/usr/libexec/t585-modem-prepare
+ExecStart=/usr/sbin/shannond --nv /var/lib/t585-modem/nv_data.bin --keep-sms --radio-off
+Restart=on-failure
+RestartSec=10
+PrivateMounts=yes
+ProtectHome=yes
+NoNewPrivileges=yes

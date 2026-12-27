@@ -1,0 +1,62 @@
+#!/bin/sh
+# Gives the kernel the modem's firmware and data, from the tablet's own partitions.
+# EFS is only ever read: the modem works on the copy in $NV, which holds the IMEI and
+# the radio calibration. Never copy it off the tablet.
+set -eu
+NV=${NV:-/var/lib/t585-modem}
+FW=${FW:-/usr/lib/firmware/samsung/gtaxllte}
+
+part() {
+	for u in /sys/class/block/*/uevent; do
+		if grep -qx "PARTNAME=$1" "$u"; then
+			echo "/dev/$(basename "$(dirname "$u")")"
+			return
+		fi
+	done
+	echo "no partition named $1" >&2
+	return 1
+}
+u32() { od -An -tu4 -j "$2" -N4 "$1" | tr -d ' '; }
+valid() { [ -s "$1" ] && [ "$({ cat "$1"; printf Samsung_Android_RIL; } | md5sum | cut -c1-32)" = "$(head -c 32 "$2" 2>/dev/null)" ]; }
+
+umask 077
+mkdir -p "$NV" "$FW"
+chmod 755 "$FW"
+
+if [ ! -s "$FW/modem.bin" ]; then
+	radio=${RADIO:-$(part RADIO)}
+	end=0
+	for i in 0 1 2 3 4 5 6 7; do
+		name=$(dd if="$radio" bs=32 skip=$i count=1 2>/dev/null | head -c 12 | tr -d '\0')
+		[ "$i" != 0 ] || [ "$name" = TOC ] || { echo "$radio holds no modem firmware" >&2; exit 1; }
+		[ "$name" != MAIN ] || end=$(($(u32 "$radio" $((i * 32 + 12))) + $(u32 "$radio" $((i * 32 + 20)))))
+	done
+	[ "$end" -gt 0 ] || { echo "$radio: no MAIN part" >&2; exit 1; }
+	head -c "$end" "$radio" > "$FW/modem.bin.new"
+	[ "$(stat -c %s "$FW/modem.bin.new")" = "$end" ] || { echo "$radio is too short" >&2; exit 1; }
+	mv "$FW/modem.bin.new" "$FW/modem.bin"
+	echo "copied the modem firmware, $end bytes"
+fi
+
+if [ ! -s "$NV/nv_data.bin" ]; then
+	efs=${EFS:-}
+	if [ -z "$efs" ]; then
+		dev=$(part EFS)
+		efs=$(mktemp -d)
+		trap 'umount "$efs" 2>/dev/null || true; rmdir "$efs"' EXIT
+		mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$dev" "$efs"
+	fi
+	if valid "$efs/nv_data.bin" "$efs/nv_data.bin.md5"; then
+		src=nv_data.bin
+	elif valid "$efs/.nv_data.bak" "$efs/.nv_data.bak.md5"; then
+		src=.nv_data.bak
+	else
+		echo "EFS holds no valid modem data" >&2
+		exit 1
+	fi
+	cp "$efs/$src.md5" "$NV/nv_data.bin.md5"
+	cp "$efs/$src" "$NV/nv_data.bin.new"
+	mv "$NV/nv_data.bin.new" "$NV/nv_data.bin"
+	echo "copied the modem data from $src"
+fi
+ln -sfn "$NV/nv_data.bin" "$FW/modem-nv.bin"

@@ -31,6 +31,11 @@ else
         repos+=("deb [trusted=yes] copy:/debs/$p ./")
     done
 fi
+if [ -f /debs/modem/Packages ]; then
+    packages+=,t585-modem,mobile-broadband-provider-info
+    patched+=(modem)
+    repos+=("deb [trusted=yes] copy:/debs/modem ./")
+fi
 base=/cache/base-$VARIANT-$( (echo "$packages"; cat /debs/*/Packages 2>/dev/null || true) | sha256sum | cut -c1-16).tar
 mkdir -p "$root"
 if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then

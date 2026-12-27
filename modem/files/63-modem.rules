@@ -1,0 +1,2 @@
+# The second of the two ports: the modem's program needs both.
+ACTION=="add", SUBSYSTEM=="wwan", ATTR{type}=="SIPC-RFS", TAG+="systemd", ENV{SYSTEMD_WANTS}+="shannond.service"

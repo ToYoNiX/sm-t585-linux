@@ -1,0 +1,14 @@
+[Unit]
+Description=GPS of the tablet
+Requires=shannond.service
+After=shannond.service
+
+[Service]
+ExecStart=/usr/libexec/t585-gps /usr/lib/firmware/open-gnss-k140.bin /var/lib/t585-gps
+StateDirectory=t585-gps
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
