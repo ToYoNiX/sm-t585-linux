@@ -1,0 +1,2 @@
+# libcamera needs it when the session starts, which is before logind gives the user access
+KERNEL=="udmabuf", GROUP="video"
