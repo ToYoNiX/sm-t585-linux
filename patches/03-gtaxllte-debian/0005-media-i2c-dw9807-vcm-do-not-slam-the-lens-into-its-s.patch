@@ -1,0 +1,123 @@
+From 19aa256ebc1a3593737574323f804b7d95502415 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Mon, 28 Dec 2026 00:59:59 +0200
+Subject: [PATCH] media: i2c: dw9807-vcm: do not slam the lens into its stop
+
+The Smart Actuator Control setup is written when the device is powered on,
+which on the Galaxy Tab A 10.1 is before the sensor is: the bus is still
+dead, the writes are lost and the lens stays in direct mode. Write it again
+with the first position that follows such a power on. The lens is at rest
+then, whatever the last position was.
+
+An autofocus sweep starts by sending the lens from wherever it was to 0. In
+one step it hits its end stop with a loud click. Lower it in the steps that
+the suspend path uses already.
+---
+ drivers/media/i2c/dw9807-vcm.c | 74 ++++++++++++++++++++++++++++------
+ 1 file changed, 62 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/media/i2c/dw9807-vcm.c b/drivers/media/i2c/dw9807-vcm.c
+index eb589a46a..29a945d6b 100644
+--- a/drivers/media/i2c/dw9807-vcm.c
++++ b/drivers/media/i2c/dw9807-vcm.c
+@@ -125,18 +125,75 @@ static int dw9807_set_dac(struct i2c_client *client, u16 data)
+ 	return 0;
+ }
+ 
++static int dw9807_set_sac(struct dw9807_device *dw9807_dev)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&dw9807_dev->sd);
++	const char ring[2] = { DW9807_CTL_ADDR, DW9807_CTL_RING_EN };
++	const char mode[2] = { DW9807_MODE_ADDR, dw9807_dev->mode };
++	const char sact[2] = { DW9807_RESONANCE_ADDR, dw9807_dev->sact };
++	int ret;
++
++	if (!dw9807_dev->sac)
++		return 0;
++
++	ret = i2c_master_send(client, ring, sizeof(ring));
++	if (ret >= 0)
++		ret = i2c_master_send(client, mode, sizeof(mode));
++	if (ret >= 0)
++		ret = i2c_master_send(client, sact, sizeof(sact));
++	if (ret < 0) {
++		dev_err(&client->dev, "failed to set the SAC mode: %d\n", ret);
++		return ret;
++	}
++
++	return 0;
++}
++
++/*
++ * A focus sweep starts by sending the lens back to 0 from wherever it was.
++ * In one step it hits the end stop with a loud click: lower it gradually.
++ */
++static int dw9807_move(struct dw9807_device *dw9807_dev, u16 to)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&dw9807_dev->sd);
++	int ret;
++
++	while (dw9807_dev->current_val > to + DW9807_CTRL_STEPS) {
++		ret = dw9807_set_dac(client,
++				     dw9807_dev->current_val - DW9807_CTRL_STEPS);
++		if (ret)
++			return ret;
++		dw9807_dev->current_val -= DW9807_CTRL_STEPS;
++		usleep_range(DW9807_CTRL_DELAY_US, DW9807_CTRL_DELAY_US + 10);
++	}
++
++	ret = dw9807_set_dac(client, to);
++	if (!ret)
++		dw9807_dev->current_val = to;
++
++	return ret;
++}
++
+ static int dw9807_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct dw9807_device *dev_vcm = container_of(ctrl->handler,
+ 		struct dw9807_device, ctrls_vcm);
+ 
+ 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE) {
+-		struct i2c_client *client = v4l2_get_subdevdata(&dev_vcm->sd);
+-
+ 		int ret;
+ 
+-		dev_vcm->current_val = ctrl->val;
+-		ret = dw9807_set_dac(client, ctrl->val);
++		/*
++		 * The bus was dead at power on: the SAC setup did not get
++		 * through and the lens is still at rest.
++		 */
++		if (!dev_vcm->online) {
++			ret = dw9807_set_sac(dev_vcm);
++			if (ret)
++				return ret;
++			dev_vcm->current_val = 0;
++		}
++
++		ret = dw9807_move(dev_vcm, ctrl->val);
+ 		if (!ret)
+ 			dev_vcm->online = true;
+ 		return ret;
+@@ -360,16 +417,9 @@ static int  __maybe_unused dw9807_vcm_resume(struct device *dev)
+ 	}
+ 
+ 	if (dw9807_dev->sac) {
+-		const char ring[2] = { DW9807_CTL_ADDR, DW9807_CTL_RING_EN };
+-		const char mode[2] = { DW9807_MODE_ADDR, dw9807_dev->mode };
+-		const char sact[2] = { DW9807_RESONANCE_ADDR, dw9807_dev->sact };
+-
+ 		/* 100 us from power on to the mode registers */
+ 		usleep_range(100, 200);
+-		if (i2c_master_send(client, ring, sizeof(ring)) < 0 ||
+-		    i2c_master_send(client, mode, sizeof(mode)) < 0 ||
+-		    i2c_master_send(client, sact, sizeof(sact)) < 0)
+-			dev_err(&client->dev, "failed to set the SAC mode\n");
++		dw9807_set_sac(dw9807_dev);
+ 	}
+ 
+ 	for (val = dw9807_dev->current_val % DW9807_CTRL_STEPS;
+-- 
+2.47.3
+
