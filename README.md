@@ -103,18 +103,21 @@ Home + Power + Volume Up with the tablet switched off starts TWRP from then on.
    adb reboot
    ```
 
-The root filesystem grows to the full size on the first boot.
+The root filesystem grows to the full size on the first boot. Log in as `debian` with the password
+`debian`.
 
 ## First login
 
-Leave the USB cable connected. The PC gets an address from the tablet:
+**User: `debian`, password: `debian`**, the same in every image: for the login and lock screen, `sudo` and
+SSH. Change it right away, in the desktop's settings or with `passwd`.
+
+To log in from a PC, leave the USB cable connected. The PC gets an address from the tablet:
 
 ```sh
-ssh debian@172.16.42.1    # password: debian
-passwd
+ssh debian@172.16.42.1
 ```
 
-Change the password right away. SSH accepts passwords only over the USB cable; over Wi-Fi it needs
+SSH accepts passwords only over the USB cable; over Wi-Fi it needs
 a key. Root cannot log in.
 
 ### Wi-Fi calibration
