@@ -25,6 +25,7 @@ if [ "$VARIANT" = console ]; then
     kind=console
 else
     repos+=("deb $MIRROR trixie-backports main")
+    repos+=("deb [signed-by=/repo/rootfs/overlay-desktop/etc/apt/keyrings/raspberrypi.asc] https://archive.raspberrypi.com/debian trixie main")
     for p in mesa libcamera; do
         [ -f "/debs/$p/Packages" ] || continue
         patched+=("$p")
@@ -37,7 +38,7 @@ if [ -f /debs/modem/Packages ]; then
     patched+=(modem)
     repos+=("deb [trusted=yes] copy:/debs/modem ./")
 fi
-base=/cache/base-$VARIANT-$( (echo "$packages"; cat /debs/*/Packages 2>/dev/null || true) | sha256sum | cut -c1-16).tar
+base=/cache/base-$VARIANT-$( (echo "$packages" "${repos[@]}"; cat /debs/*/Packages 2>/dev/null || true) | sha256sum | cut -c1-16).tar
 mkdir -p "$root"
 if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
     mmdebstrap --mode=root --arch=arm64 --variant=minbase \
@@ -46,7 +47,7 @@ if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
         --setup-hook='[ "$VARIANT" = console ] || { mkdir -p "$1/etc/apt/preferences.d"; cp /repo/rootfs/overlay-desktop/etc/apt/preferences.d/* "$1/etc/apt/preferences.d/"; }' \
         --setup-hook='mkdir -p "$1/var/cache/apt/archives"; find /cache -maxdepth 1 -name "*.deb" -exec cp -t "$1/var/cache/apt/archives" {} +' \
         --customize-hook='find "$1/var/cache/apt/archives" -maxdepth 1 -name "*.deb" -exec cp -n -t /cache {} +; rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/*' \
-        --customize-hook='find "$1/etc/apt" -name "*.list" -exec sed -i "\|copy:/debs|d" {} +' \
+        --customize-hook='find "$1/etc/apt" -name "*.list" -exec sed -i "\|copy:/debs|d; \|archive.raspberrypi.com|d" {} +' \
         --format=tar trixie "$base.new" "deb $MIRROR trixie main contrib non-free-firmware" \
         "deb $MIRROR trixie-updates main contrib non-free-firmware" \
         "deb $SECURITY trixie-security main contrib non-free-firmware" "${repos[@]}"

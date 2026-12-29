@@ -37,7 +37,7 @@ The KDE image has not been tried on a tablet yet.
 | SIM PIN | included, not tested |
 | GPS | included, not tested on Linux yet |
 | Headphones, headset microphone, headset calls | set up, not tested |
-| Hardware video decoding | the driver loads the open firmware; Firefox cannot use it yet |
+| Hardware video decoding | works in Firefox with H.264 videos |
 
 There is no charging screen: the tablet starts Linux whenever it is powered on.
 

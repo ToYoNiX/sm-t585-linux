@@ -1,0 +1,8 @@
+Explanation: Only FFmpeg, which hands decoded pictures to Firefox without a copy (DRM_PRIME).
+Package: *
+Pin: origin archive.raspberrypi.com
+Pin-Priority: -1
+
+Package: src:ffmpeg
+Pin: origin archive.raspberrypi.com
+Pin-Priority: 600
