@@ -1,0 +1,33 @@
+From 13cfe60f78400fa1a8cd00135f91ff5367871ab1 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Tue, 29 Dec 2026 14:04:49 +0200
+Subject: [PATCH] arm64: dts: exynos7870-gtaxllte: list only the board and the
+ chip
+
+The other Exynos 7870 boards name themselves and then the chip, as the
+binding asks. This one had the Wi-Fi model in between, and programs that
+expect the chip in second place, such as fastfetch 2.40, showed the
+processor as "gtaxlwifi".
+
+Link: https://github.com/ToYoNiX/sm-t585-linux/issues/2
+---
+ arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+index e911219..4e7e785 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+@@ -8,8 +8,7 @@
+ #include "exynos7870-gtaxlwifi-decon.dts"
+ 
+ / {
+-	compatible = "samsung,gtaxllte", "samsung,gtaxlwifi",
+-		     "samsung,exynos7870";
++	compatible = "samsung,gtaxllte", "samsung,exynos7870";
+ 
+ 	reserved-memory {
+ 		/* DRAM training data S-BOOT leaves for the modem */
+-- 
+2.47.3
+
