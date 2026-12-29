@@ -1,0 +1,51 @@
+From 5e5be45152141b0b607911e6b1770ff47546b629 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Tue, 29 Dec 2026 16:02:42 +0200
+Subject: [PATCH] media: s5p-mfc: give the decoder 16 spare picture buffers
+
+The MFC only decodes while pb_count CAPTURE buffers are queued, and the
+driver allowed five more at most. A client that holds six pictures stops
+it. Firefox does: it takes the pool for 20 buffers, whatever the driver
+granted, and copies pictures to free them only once it holds 16. FFmpeg
+then waits three seconds for a buffer, again and again.
+
+Always allocate pb_count + 16, up to the limit of 32. A 480p H.264 video
+gets 22 buffers instead of 11, and Firefox plays it without a stop.
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h | 2 +-
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c    | 6 +++++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+index af7a8d9..e99bfa0 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+@@ -42,7 +42,7 @@
+ #include <media/videobuf2-dma-contig.h>
+ 
+ /* MFC definitions */
+-#define MFC_MAX_EXTRA_DPB       5
++#define MFC_MAX_EXTRA_DPB       16
+ #define MFC_MAX_BUFFERS		32
+ #define MFC_NUM_CONTEXTS	8
+ /* Interrupt timeout */
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+index 45a0455..e5a69b1 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+@@ -1187,7 +1187,11 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
+ 			 */
+ 			*buf_count = clamp_t(unsigned int, *buf_count,
+ 					     ctx->pb_count, ctx->pb_count + 4);
+-		} else if (*buf_count > ctx->pb_count + MFC_MAX_EXTRA_DPB) {
++		} else {
++			/*
++			 * The MFC only runs with pb_count buffers queued, and
++			 * clients such as Firefox hold up to 16 pictures.
++			 */
+ 			*buf_count = ctx->pb_count + MFC_MAX_EXTRA_DPB;
+ 		}
+ 		if (*buf_count > MFC_MAX_BUFFERS)
+-- 
+2.47.3
+
