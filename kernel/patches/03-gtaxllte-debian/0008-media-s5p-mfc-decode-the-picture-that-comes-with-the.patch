@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Tue, 29 Dec 2026 17:57:51 +0200
+Subject: [PATCH] media: s5p-mfc: decode the picture that comes with the
+ headers
+
+The driver parses the headers from the first OUTPUT buffer and then
+returns it, except for H.264, VP8 and H.263. Clients such as FFmpeg send
+the headers and the first picture in one buffer, so for HEVC and MPEG-1,
+2 and 4 that picture is lost, and with it everything up to the next key
+picture: a stream with a single one gives no picture at all.
+
+Keep the buffer if there is a picture in it. For HEVC the firmware tells
+how much the headers took, as for H.264. For MPEG it says 0, so look for
+the start code of a picture in the copy of the first buffer. A buffer with
+only headers is still returned, decoding it gives an error.
+
+Davide Palma discovered the bug and described it in the notes of
+open-exynos-mfc (ENCODER.md, "Faults of the Linux driver").
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+index 01ce787..ef773fd 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+@@ -575,6 +575,22 @@ static void s5p_mfc_handle_error(struct s5p_mfc_dev *dev,
+ 	wake_up_dev(dev, reason, err);
+ }
+ 
++/*
++ * The firmware reports no consumed bytes for the headers of MPEG-1, 2 and 4:
++ * look for the start code of a picture in the copy of the first buffer.
++ */
++static bool s5p_mfc_hdr_has_picture(struct s5p_mfc_ctx *ctx, u8 code)
++{
++	const u8 *p = ctx->hdr;
++	size_t i;
++
++	for (i = 0; p && i + 3 < ctx->hdr_len; i++)
++		if (!p[i] && !p[i + 1] && p[i + 2] == 1 && p[i + 3] == code)
++			return true;
++
++	return false;
++}
++
+ /* Header parsing interrupt handling */
+ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
+ 				 unsigned int reason, unsigned int err)
+@@ -631,7 +647,8 @@ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
+ 		}
+ 
+ 		if ((ctx->codec_mode == S5P_MFC_CODEC_H264_DEC ||
+-			ctx->codec_mode == S5P_MFC_CODEC_H264_MVC_DEC) &&
++			ctx->codec_mode == S5P_MFC_CODEC_H264_MVC_DEC ||
++			ctx->codec_mode == S5P_MFC_CODEC_HEVC_DEC) &&
+ 				!list_empty(&ctx->src_queue)) {
+ 			struct s5p_mfc_buf *src_buf;
+ 
+@@ -653,6 +670,10 @@ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
+ 			 * header of the first frame is the one parsed.
+ 			 */
+ 			ctx->head_processed = 0;
++		} else if (ctx->codec_mode == S5P_MFC_CODEC_MPEG4_DEC) {
++			ctx->head_processed = !s5p_mfc_hdr_has_picture(ctx, 0xb6);
++		} else if (ctx->codec_mode == S5P_MFC_CODEC_MPEG2_DEC) {
++			ctx->head_processed = !s5p_mfc_hdr_has_picture(ctx, 0x00);
+ 		} else {
+ 			ctx->head_processed = 1;
+ 		}
+-- 
+2.47.0
+

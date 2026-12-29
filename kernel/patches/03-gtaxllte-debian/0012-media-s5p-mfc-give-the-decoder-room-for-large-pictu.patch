@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Tue, 29 Dec 2026 19:42:12 +0200
+Subject: [PATCH] media: s5p-mfc: give the decoder room for large pictures
+
+The driver does not list its frame sizes, so GStreamer's estimate of the
+input buffer overflows and it asks for its minimum of 256 KiB. A 1080p
+picture of a high bitrate stream does not fit, and playback fails on the
+first one.
+
+Raise the size to half of an uncompressed picture when the resolution is
+known, up to the limit of the hardware.
+---
+ drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+index e5a69b1..b622514 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_dec.c
+@@ -519,6 +519,7 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
+ 	int ret = 0;
+ 	struct v4l2_pix_format_mplane *pix_mp;
+ 	const struct s5p_mfc_buf_size *buf_size = dev->variant->buf_size;
++	u64 size;
+ 
+ 	mfc_debug_enter();
+ 	ret = vidioc_try_fmt(file, priv, f);
+@@ -561,16 +562,15 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
+ 		ctx->src_fmt = find_format(f, MFC_FMT_DEC);
+ 		ctx->codec_mode = ctx->src_fmt->codec_mode;
+ 		mfc_debug(2, "The codec number is: %d\n", ctx->codec_mode);
++		/* Room for half of an uncompressed picture, or more if asked. */
++		size = (u64)pix_mp->width * pix_mp->height * 3 / 4;
++		size = max_t(u64, size, pix_mp->plane_fmt[0].sizeimage ?:
++					DEF_CPB_SIZE);
++		size = min_t(u64, size, buf_size->cpb);
++		ctx->dec_src_buf_size = PAGE_ALIGN(size);
++		pix_mp->plane_fmt[0].sizeimage = ctx->dec_src_buf_size;
+ 		pix_mp->height = 0;
+ 		pix_mp->width = 0;
+-		if (pix_mp->plane_fmt[0].sizeimage == 0)
+-			pix_mp->plane_fmt[0].sizeimage = ctx->dec_src_buf_size =
+-								DEF_CPB_SIZE;
+-		else if (pix_mp->plane_fmt[0].sizeimage > buf_size->cpb)
+-			pix_mp->plane_fmt[0].sizeimage = ctx->dec_src_buf_size =
+-								buf_size->cpb;
+-		else
+-			ctx->dec_src_buf_size = pix_mp->plane_fmt[0].sizeimage;
+ 		pix_mp->plane_fmt[0].bytesperline = 0;
+ 		ctx->state = MFCINST_INIT;
+ 		ret = 0;
+-- 
+2.47.0
+
