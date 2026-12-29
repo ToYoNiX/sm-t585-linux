@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-modem.sh <output dir>: modem and GPS programs as an apt repository, with their sources. Needs an arm64 machine.
+# build.sh <output dir>: modem and GPS programs as an apt repository, with their sources. Needs an arm64 machine.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=$(realpath -m "${1:?output dir}")

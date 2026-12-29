@@ -24,11 +24,11 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ hashFiles('kernel.conf', 'patches/**', 'configs/**', 'flake.lock') }}
+          key: ccache-${{ hashFiles('kernel/**', 'flake.lock') }}
           restore-keys: ccache-
-      - run: nix develop -c scripts/fetch-kernel.sh "$RUNNER_TEMP/linux"
-      - run: nix develop -c scripts/build-kernel.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel"
-      - run: nix develop -c scripts/build-boot.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel" out/boot.img
+      - run: nix develop -c kernel/fetch.sh "$RUNNER_TEMP/linux"
+      - run: nix develop -c kernel/build.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel"
+      - run: nix develop -c boot/build.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel" out/boot.img
       - run: tar -C "$RUNNER_TEMP/kernel" -cf out/modroot.tar modroot
       - uses: actions/upload-artifact@v7
         with:
@@ -49,9 +49,9 @@ jobs:
         id: cache
         with:
           path: out/mesa
-          key: mesa-${{ hashFiles('mesa/**', 'scripts/build-mesa.sh') }}
+          key: mesa-${{ hashFiles('mesa/**') }}
       - if: steps.cache.outputs.cache-hit != 'true'
-        run: scripts/build-mesa.sh out/mesa
+        run: mesa/build.sh out/mesa
       - uses: actions/upload-artifact@v7
         with:
           name: mesa
@@ -66,9 +66,9 @@ jobs:
         id: cache
         with:
           path: out/libcamera
-          key: libcamera-${{ hashFiles('libcamera/**', 'scripts/build-libcamera.sh') }}
+          key: libcamera-${{ hashFiles('libcamera/**') }}
       - if: steps.cache.outputs.cache-hit != 'true'
-        run: scripts/build-libcamera.sh out/libcamera
+        run: libcamera/build.sh out/libcamera
       - uses: actions/upload-artifact@v7
         with:
           name: libcamera
@@ -83,9 +83,9 @@ jobs:
         id: cache
         with:
           path: out/modem
-          key: modem-${{ hashFiles('modem/**', 'scripts/build-modem.sh') }}
+          key: modem-${{ hashFiles('modem/**') }}
       - if: steps.cache.outputs.cache-hit != 'true'
-        run: scripts/build-modem.sh out/modem
+        run: modem/build.sh out/modem
       - uses: actions/upload-artifact@v7
         with:
           name: modem
@@ -118,7 +118,7 @@ jobs:
           name: modem
           path: out/modem
       - run: tar -C out -xf out/modroot.tar
-      - run: FRESH=1 MESA=out/mesa LIBCAMERA=out/libcamera MODEM=out/modem scripts/build-rootfs.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
+      - run: FRESH=1 MESA=out/mesa LIBCAMERA=out/libcamera MODEM=out/modem rootfs/build.sh ${{ matrix.variant }} out out/rootfs-${{ matrix.variant }}.img
       - run: zstd -T0 -10 --rm out/rootfs-${{ matrix.variant }}.img
       - uses: actions/upload-artifact@v7
         with:

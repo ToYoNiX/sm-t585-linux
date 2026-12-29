@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs in the container of scripts/build-rootfs.sh.
+# Runs in the container of rootfs/build.sh.
 set -euo pipefail
 
 if [ "${1:-}" != inner ]; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-libcamera.sh <output dir>: Debian's libcamera with libcamera/patches and a matching PipeWire, as an apt repository. Needs an arm64 machine.
+# build.sh <output dir>: Debian's libcamera with libcamera/patches and a matching PipeWire, as an apt repository. Needs an arm64 machine.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=$(realpath -m "${1:?output dir}")

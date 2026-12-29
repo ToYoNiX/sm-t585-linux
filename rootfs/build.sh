@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# build-rootfs.sh <variant> <kernel output dir> <rootfs.img>
+# build.sh <variant> <kernel output dir> <rootfs.img>
 # FRESH=1           reinstall Debian instead of using the cached installation
-# MESA=<dir>        output of build-mesa.sh, for the desktops
-# LIBCAMERA=<dir>   output of build-libcamera.sh, for the desktops
-# MODEM=<dir>       output of build-modem.sh
+# MESA=<dir>        output of mesa/build.sh, for the desktops
+# LIBCAMERA=<dir>   output of libcamera/build.sh, for the desktops
+# MODEM=<dir>       output of modem/build.sh
 # BOARD_BIN=<file>  Wi-Fi calibration of the tablet (bdwlan30.bin), not in this repository
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-mesa.sh <output dir>: Debian's Mesa with mesa/patches, as an apt repository. Needs an arm64 machine.
+# build.sh <output dir>: Debian's Mesa with mesa/patches, as an apt repository. Needs an arm64 machine.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=$(realpath -m "${1:?output dir}")

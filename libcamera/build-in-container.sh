@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs in the container of scripts/build-libcamera.sh.
+# Runs in the container of libcamera/build.sh.
 set -euo pipefail
 . /repo/libcamera/libcamera.conf
 export DEBFULLNAME=sm-t585-linux DEBEMAIL=noreply@localhost

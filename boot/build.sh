@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-boot.sh <kernel tree> <kernel output dir> <boot.img>
+# build.sh <kernel tree> <kernel output dir> <boot.img>
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 src=$(realpath "${1:?kernel tree}")
@@ -13,7 +13,7 @@ install -m 755 "$busybox" "$t/root/bin/busybox"
 install -m 755 "$repo/initramfs/init" "$t/root/init"
 (cd "$t/root" && find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc -R 0:0 --quiet | zstd -19 -q > "$t/ramdisk")
 
-"$repo/scripts/build-loader.sh" "$src" "$t/loader.bin"
+"$repo/boot/build-loader.sh" "$src" "$t/loader.bin"
 dtc -q -I dts -O dtb -o "$t/stub.dtb" "$repo/boot/stub.dts"
 python3 "$repo/boot/gtaxl_bootimg.py" dtbh --dtb "$t/stub.dtb" --output "$t/dt.img"
 mkdir -p "$(dirname "$img")"

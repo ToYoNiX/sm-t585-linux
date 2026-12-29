@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs in the container of scripts/build-mesa.sh.
+# Runs in the container of mesa/build.sh.
 set -euo pipefail
 . /repo/mesa/mesa.conf
 export DEBFULLNAME=sm-t585-linux DEBEMAIL=noreply@localhost

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-kernel.sh <patched kernel tree> <output dir>
+# build.sh <patched kernel tree> <output dir>
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 src=$(realpath "${1:?kernel tree}")
@@ -13,7 +13,7 @@ mk() { make -C "$src" O="$out" ARCH=arm64 LLVM=1 CC="$cc" HOSTCC=gcc HOSTCXX=g++
 
 mkdir -p "$out"
 mk -s gtaxlwifi_defconfig
-(cd "$src" && KCONFIG_CONFIG="$out/.config" scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" "$repo/configs/linux.config" >/dev/null)
+(cd "$src" && KCONFIG_CONFIG="$out/.config" scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" "$repo/kernel/linux.config" >/dev/null)
 mk -s olddefconfig
 
 bad=0
@@ -23,7 +23,7 @@ while read -r line; do
         "# CONFIG_"*" is not set") o=${line#\# }; o=${o%% *}
             ! grep -q "^$o=" "$out/.config" || { echo "still on: $(grep "^$o=" "$out/.config")" >&2; bad=1; } ;;
     esac
-done < "$repo/configs/linux.config"
+done < "$repo/kernel/linux.config"
 [ "$bad" = 0 ] || exit 1
 [ "${CONFIG_ONLY:-0}" = 0 ] || exit 0
 

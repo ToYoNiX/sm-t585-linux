@@ -221,19 +221,19 @@ With Nix and Docker:
 
 ```sh
 nix develop
-scripts/fetch-kernel.sh linux
-scripts/build-kernel.sh linux out/kernel
-scripts/build-boot.sh linux out/kernel out/boot.img
-scripts/build-rootfs.sh console out/kernel out/rootfs-console.img
+kernel/fetch.sh linux
+kernel/build.sh linux out/kernel
+boot/build.sh linux out/kernel out/boot.img
+rootfs/build.sh console out/kernel out/rootfs-console.img
 ```
 
 `FRESH=1` reinstalls Debian instead of using the cached installation. `REGISTRY` sets a Docker
 registry cache, with a trailing slash.
 
-`scripts/build-mesa.sh out/mesa` builds the patched Mesa and needs an arm64 machine. Pass the result as
+`mesa/build.sh out/mesa` builds the patched Mesa and needs an arm64 machine. Pass the result as
 `MESA=out/mesa` when building a desktop; without it the image gets Debian's own Mesa.
-`scripts/build-libcamera.sh out/libcamera` and `LIBCAMERA=out/libcamera` do the same for libcamera and
-PipeWire, and `scripts/build-modem.sh out/modem` and `MODEM=out/modem` for the modem and GPS programs,
+`libcamera/build.sh out/libcamera` and `LIBCAMERA=out/libcamera` do the same for libcamera and
+PipeWire, and `modem/build.sh out/modem` and `MODEM=out/modem` for the modem and GPS programs,
 which every variant uses.
 
 GitHub builds all images on every push to `main` and on pull requests. A `v*` tag publishes them as
@@ -243,23 +243,21 @@ a release.
 
 | Path | Contents |
 |---|---|
-| `patches/` | kernel patches, applied in order, with their original authors |
-| `kernel.conf`, `configs/` | kernel version, checksum and configuration |
-| `boot/` | boot image tool, command line and loader patch |
+| `kernel/` | kernel download and build, version and checksum (`kernel.conf`), configuration (`linux.config`) and patches, applied in order, with their original authors |
+| `boot/` | boot image build and tool, command line and loader patch |
 | `initramfs/` | finds the root filesystem, on microSD first, then internal storage |
 | `rootfs/` | Debian package lists (`variants/`, `desktop-packages`), configuration (`overlay*/`) and extra files (`files.conf`) |
 | `mesa/` | graphics library patches and build |
 | `libcamera/` | camera library and PipeWire patches and build |
 | `modem/` | modem and GPS programs: pinned sources, patches, our own programs (`src/`) and services (`files/`) |
-| `scripts/` | the build steps |
 
 ## Credits
 
 - [Alessandro Fontana](https://github.com/alessandro-fontana/linux-exynos7870): the SM-T580 kernel
-  work in `patches/01-gtaxlwifi-fontana`, the
+  work in `kernel/patches/01-gtaxlwifi-fontana`, the
   [loader](https://github.com/alessandro-fontana/android_external_gtaxl-loader) and the boot image tool.
 - [Davide Palma (ElDavo)](https://github.com/ElDavoo/linux-exynos7870): the SM-T585, modem and GNSS
-  work in `patches/02-gtaxllte-eldavoo`.
+  work in `kernel/patches/02-gtaxllte-eldavoo`.
 - Martin Štrobl: the [kernel's modem driver](https://github.com/ElDavoo/linux-exynos7870/commit/1dff64c9a870aea2eb36c40311399123b9d8fa60),
   with its mailbox, clock and device tree.
 - Shigeaki Asai: two video codec fixes, for playing on

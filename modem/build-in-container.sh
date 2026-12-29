@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs in the container of scripts/build-modem.sh.
+# Runs in the container of modem/build.sh.
 set -euo pipefail
 . /repo/modem/modem.conf
 arch=$(dpkg --print-architecture)
