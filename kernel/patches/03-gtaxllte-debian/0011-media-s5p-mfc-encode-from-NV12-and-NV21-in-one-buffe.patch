@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Tue, 29 Dec 2026 18:29:21 +0200
+Subject: [PATCH] media: s5p-mfc: encode from NV12 and NV21 in one buffer
+
+The planes of NV12M have padding the MFC needs. GStreamer finds the second
+plane by the height and the stride alone, so it wrote the chroma past the
+end of the first plane and crashed.
+
+Take NV12 and NV21 with both planes in one buffer: the chroma follows the
+visible lines, and the padding is at the end. Do not list NV12M and NV21M
+on MFC v10, as GStreamer prefers them; setting them still works.
+---
+ .../platform/samsung/s5p-mfc/s5p_mfc_common.h      |  8 +++-
+ .../media/platform/samsung/s5p-mfc/s5p_mfc_enc.c   | 53 +++++++++++++++++-----
+ .../platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c      | 12 +++--
+ 3 files changed, 55 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+index b22be48..3db15c4 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+@@ -858,9 +858,15 @@ void s5p_mfc_cleanup_queue(struct list_head *lh, struct vb2_queue *vq);
+  * Encoder source planes: Android hands in one dmabuf for both NV12M planes,
+  * with the chroma at data_offset of the second one.
+  */
+-static inline dma_addr_t s5p_mfc_src_plane_addr(struct vb2_buffer *vb,
++static inline dma_addr_t s5p_mfc_src_plane_addr(struct s5p_mfc_ctx *ctx,
++						struct vb2_buffer *vb,
+ 						unsigned int plane)
+ {
++	/* NV12 and NV21: the chroma follows the visible lines of the luma. */
++	if (plane == 1 && ctx->src_fmt->num_planes == 1)
++		return s5p_mfc_src_plane_addr(ctx, vb, 0) +
++		       ctx->stride[0] * ctx->img_height;
++
+ 	return vb2_dma_contig_plane_dma_addr(vb, plane) +
+ 	       vb->planes[plane].data_offset;
+ }
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+index bc9fc2b..7023c78 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+@@ -45,6 +45,20 @@ static const struct s5p_mfc_fmt formats[] = {
+ 		.num_planes	= 2,
+ 		.versions	= MFC_V5_BIT,
+ 	},
++	{
++		.fourcc		= V4L2_PIX_FMT_NV12,
++		.codec_mode	= S5P_MFC_CODEC_NONE,
++		.type		= MFC_FMT_RAW,
++		.num_planes	= 1,
++		.versions	= MFC_V10_BIT,
++	},
++	{
++		.fourcc		= V4L2_PIX_FMT_NV21,
++		.codec_mode	= S5P_MFC_CODEC_NONE,
++		.type		= MFC_FMT_RAW,
++		.num_planes	= 1,
++		.versions	= MFC_V10_BIT,
++	},
+ 	{
+ 		.fourcc		= V4L2_PIX_FMT_NV12M,
+ 		.codec_mode	= S5P_MFC_CODEC_NONE,
+@@ -1208,12 +1222,12 @@ static int enc_pre_frame_start(struct s5p_mfc_ctx *ctx)
+ 	unsigned int dst_size;
+ 
+ 	src_mb = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
+-	src_y_addr = s5p_mfc_src_plane_addr(&src_mb->b->vb2_buf, 0);
+-	src_c_addr = s5p_mfc_src_plane_addr(&src_mb->b->vb2_buf, 1);
++	src_y_addr = s5p_mfc_src_plane_addr(ctx, &src_mb->b->vb2_buf, 0);
++	src_c_addr = s5p_mfc_src_plane_addr(ctx, &src_mb->b->vb2_buf, 1);
+ 	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
+ 			V4L2_PIX_FMT_YVU420M)
+ 		src_c_1_addr =
+-			s5p_mfc_src_plane_addr(&src_mb->b->vb2_buf, 2);
++			s5p_mfc_src_plane_addr(ctx, &src_mb->b->vb2_buf, 2);
+ 	else
+ 		src_c_1_addr = 0;
+ 	s5p_mfc_hw_call(dev->mfc_ops, set_enc_frame_buffer, ctx,
+@@ -1248,16 +1262,16 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
+ 		s5p_mfc_hw_call(dev->mfc_ops, get_enc_frame_buffer, ctx,
+ 				&enc_y_addr, &enc_c_addr, &enc_c_1_addr);
+ 		list_for_each_entry(mb_entry, &ctx->src_queue, list) {
+-			mb_y_addr = s5p_mfc_src_plane_addr(
++			mb_y_addr = s5p_mfc_src_plane_addr(ctx,
+ 					&mb_entry->b->vb2_buf, 0);
+-			mb_c_addr = s5p_mfc_src_plane_addr(
++			mb_c_addr = s5p_mfc_src_plane_addr(ctx,
+ 					&mb_entry->b->vb2_buf, 1);
+ 			if (ctx->src_fmt->fourcc ==
+ 					V4L2_PIX_FMT_YUV420M ||
+ 					ctx->src_fmt->fourcc ==
+ 					V4L2_PIX_FMT_YVU420M)
+ 				mb_c_1_addr = s5p_mfc_src_plane_addr
+-					(&mb_entry->b->vb2_buf, 2);
++					(ctx, &mb_entry->b->vb2_buf, 2);
+ 			else
+ 				mb_c_1_addr = 0;
+ 			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
+@@ -1271,14 +1285,14 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
+ 			}
+ 		}
+ 		list_for_each_entry(mb_entry, &ctx->ref_queue, list) {
+-			mb_y_addr = s5p_mfc_src_plane_addr(
++			mb_y_addr = s5p_mfc_src_plane_addr(ctx,
+ 					&mb_entry->b->vb2_buf, 0);
+-			mb_c_addr = s5p_mfc_src_plane_addr(
++			mb_c_addr = s5p_mfc_src_plane_addr(ctx,
+ 					&mb_entry->b->vb2_buf, 1);
+ 			if (ctx->src_fmt->fourcc ==
+ 					V4L2_PIX_FMT_YUV420M ||
+ 					ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M)
+-				mb_c_1_addr = s5p_mfc_src_plane_addr(&
++				mb_c_1_addr = s5p_mfc_src_plane_addr(ctx, &
+ 						mb_entry->b->vb2_buf, 2);
+ 			else
+ 				mb_c_1_addr = 0;
+@@ -1376,6 +1390,14 @@ static int vidioc_enum_fmt(struct file *file, struct v4l2_fmtdesc *f,
+ 			continue;
+ 		else if ((dev->variant->version_bit & formats[i].versions) == 0)
+ 			continue;
++		/*
++		 * GStreamer ignores the padding between the planes of NV12M and
++		 * writes past them, and takes NV12M over NV12 if it is listed.
++		 */
++		else if (dev->variant->version_bit == MFC_V10_BIT &&
++			 (formats[i].fourcc == V4L2_PIX_FMT_NV12M ||
++			  formats[i].fourcc == V4L2_PIX_FMT_NV21M))
++			continue;
+ 
+ 		if (j == f->index) {
+ 			f->pixelformat = formats[i].fourcc;
+@@ -1538,7 +1560,8 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
+ 		 * stride registers take it, and the planes grow with it.
+ 		 */
+ 		if (IS_MFCV7_PLUS(dev) && !IS_MFCV12(dev) &&
+-		    (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M ||
++		    (ctx->src_fmt->num_planes == 1 ||
++		     ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M ||
+ 		     ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV21M) &&
+ 		    bpl > ctx->stride[0] && bpl <= 4096) {
+ 			ctx->stride[0] = ALIGN(bpl, 16);
+@@ -1548,6 +1571,12 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
+ 			ctx->chroma_size = ctx->stride[1] *
+ 				ALIGN(ctx->img_height, 16) / 2 + MFC_LUMA_PAD_BYTES_V7;
+ 		}
++		if (ctx->src_fmt->num_planes == 1) {
++			ctx->luma_size = ctx->stride[0] * ctx->img_height +
++				ctx->chroma_size;
++			ctx->chroma_size = 0;
++		}
++		pix_fmt_mp->num_planes = ctx->src_fmt->num_planes;
+ 		pix_fmt_mp->plane_fmt[0].sizeimage = ctx->luma_size;
+ 		pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
+ 		pix_fmt_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
+@@ -2649,7 +2678,7 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
+ 		ctx->src_bufs[i].cookie.raw.luma =
+ 					vb2_dma_contig_plane_dma_addr(vb, 0);
+ 		ctx->src_bufs[i].cookie.raw.chroma =
+-					vb2_dma_contig_plane_dma_addr(vb, 1);
++					s5p_mfc_src_plane_addr(ctx, vb, 1);
+ 		if (ctx->src_fmt->fourcc ==
+ 				V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
+ 				V4L2_PIX_FMT_YVU420M)
+@@ -2701,7 +2730,7 @@ static int s5p_mfc_buf_prepare(struct vb2_buffer *vb)
+ 		if (vq->memory == VB2_MEMORY_DMABUF) {
+ 			size_t need[2] = { ctx->luma_size, ctx->chroma_size };
+ 
+-			for (i = 0; i < 2; i++) {
++			for (i = 0; i < ctx->src_fmt->num_planes; i++) {
+ 				if (vb->planes[i].data_offset + need[i] >
+ 				    vb->planes[i].dbuf->size) {
+ 					mfc_err("plane %u: need %zu at %u, dmabuf %zu\n",
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+index 6ffec7e..5ae7362 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_opr_v6.c
+@@ -973,14 +973,16 @@ static int s5p_mfc_set_enc_params(struct s5p_mfc_ctx *ctx)
+ 	writel(reg, mfc_regs->e_enc_options);
+ 
+ 	/* memory structure cur. frame */
+-	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M) {
++	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M ||
++	    ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+ 		/* 0: Linear, 1: 2D tiled*/
+ 		reg = readl(mfc_regs->e_enc_options);
+ 		reg &= ~(0x1 << 7);
+ 		writel(reg, mfc_regs->e_enc_options);
+ 		/* 0: NV12(CbCr), 1: NV21(CrCb) */
+ 		writel(0x0, mfc_regs->pixel_format);
+-	} else if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV21M) {
++	} else if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV21M ||
++		   ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV21) {
+ 		/* 0: Linear, 1: 2D tiled*/
+ 		reg = readl(mfc_regs->e_enc_options);
+ 		reg &= ~(0x1 << 7);
+@@ -2092,12 +2094,12 @@ static inline int s5p_mfc_run_enc_frame(struct s5p_mfc_ctx *ctx)
+ 			s5p_mfc_set_enc_frame_buffer_v6(ctx, 0, 0, 0);
+ 			ctx->state = MFCINST_FINISHING;
+ 		} else {
+-			src_y_addr = s5p_mfc_src_plane_addr(&src_mb->b->vb2_buf, 0);
+-			src_c_addr = s5p_mfc_src_plane_addr(&src_mb->b->vb2_buf, 1);
++			src_y_addr = s5p_mfc_src_plane_addr(ctx, &src_mb->b->vb2_buf, 0);
++			src_c_addr = s5p_mfc_src_plane_addr(ctx, &src_mb->b->vb2_buf, 1);
+ 			if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
+ 					V4L2_PIX_FMT_YVU420M)
+ 				src_c_1_addr = s5p_mfc_src_plane_addr
+-					(&src_mb->b->vb2_buf, 2);
++					(ctx, &src_mb->b->vb2_buf, 2);
+ 			else
+ 				src_c_1_addr = 0;
+ 
+-- 
+2.47.0
+

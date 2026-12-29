@@ -1,0 +1,7 @@
+[_presets_]
+version=1.26.1
+element-name=v4l2vp8enc
+
+[Profile Realtime]
+_meta/comment=The camera app only takes an encoder with this preset: let it use the video chip, at 12 Mbit/s
+extra-controls=controls,frame_level_rate_control_enable=(int)1,video_bitrate=(int)12000000

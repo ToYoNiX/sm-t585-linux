@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Tue, 29 Dec 2026 18:29:21 +0200
+Subject: [PATCH] media: s5p-mfc: tell the encoder buffer count before the
+ header is made
+
+V4L2_CID_MIN_BUFFERS_FOR_OUTPUT failed with "Encoding not initialised"
+until the header was made, but clients read it to allocate the buffers,
+before that. GStreamer then took two buffers, and VP8, which needs four,
+did not start.
+
+Answer four until the real number is known: VP8 needs four, H.264, HEVC
+and MPEG-4 need two.
+---
+ .../media/platform/samsung/s5p-mfc/s5p_mfc_common.h |  1 +
+ .../media/platform/samsung/s5p-mfc/s5p_mfc_enc.c    | 21 ++++-----------------
+ 2 files changed, 5 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+index e99bfa0..b22be48 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_common.h
+@@ -56,6 +56,7 @@
+ #define MFC_NO_INSTANCE_SET	-1
+ #define MFC_ENC_CAP_PLANE_COUNT	1
+ #define MFC_ENC_OUT_PLANE_COUNT	2
++#define MFC_ENC_MIN_SRC_BUFS	4
+ #define VB2_MAX_PLANE_COUNT	3
+ #define STUFF_BYTE		4
+ #define MFC_MAX_CTRLS		128
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+index aa67f7e..bc9fc2b 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+@@ -2299,28 +2299,15 @@ static int s5p_mfc_enc_s_ctrl(struct v4l2_ctrl *ctrl)
+ static int s5p_mfc_enc_g_v_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct s5p_mfc_ctx *ctx = ctrl_to_ctx(ctrl);
+-	struct s5p_mfc_dev *dev = ctx->dev;
+ 
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_MIN_BUFFERS_FOR_OUTPUT:
++		/* Known once the header is made; clients ask before that. */
+ 		if (ctx->state >= MFCINST_HEAD_PARSED &&
+-		    ctx->state < MFCINST_ABORT) {
+-			ctrl->val = ctx->pb_count;
+-			break;
+-		} else if (ctx->state != MFCINST_INIT) {
+-			v4l2_err(&dev->v4l2_dev, "Encoding not initialised\n");
+-			return -EINVAL;
+-		}
+-		/* Should wait for the header to be produced */
+-		s5p_mfc_wait_for_done_ctx(ctx,
+-				S5P_MFC_R2H_CMD_SEQ_DONE_RET, 0);
+-		if (ctx->state >= MFCINST_HEAD_PARSED &&
+-		    ctx->state < MFCINST_ABORT) {
++		    ctx->state < MFCINST_ABORT)
+ 			ctrl->val = ctx->pb_count;
+-		} else {
+-			v4l2_err(&dev->v4l2_dev, "Encoding not initialised\n");
+-			return -EINVAL;
+-		}
++		else
++			ctrl->val = MFC_ENC_MIN_SRC_BUFS;
+ 		break;
+ 	}
+ 	return 0;
+-- 
+2.47.0
+
