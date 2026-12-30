@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.mobian_project.CallAudio
+Exec=/usr/libexec/t585-callaudio
+SystemdService=t585-callaudio.service

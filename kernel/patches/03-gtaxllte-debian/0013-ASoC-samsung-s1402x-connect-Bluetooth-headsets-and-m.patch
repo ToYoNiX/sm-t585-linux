@@ -1,0 +1,332 @@
+From 031bedb89a413fd793021d0b29ad6f0ac4fc6c66 Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Wed, 30 Dec 2026 02:06:55 +0200
+Subject: [PATCH 13/14] ASoC: samsung: s1402x: connect Bluetooth headsets, and
+ mute the microphone
+
+The sound of a Bluetooth headset's voice link does not pass through the
+CPU either: the Bluetooth chip is wired to the mixer's third input. Add
+a switch that puts it in the place of the codec, for the CPU and, in a
+call, for the modem. The Bluetooth chip brings the clock, so the block
+stays powered while the switch is on.
+
+Add a switch for what the modem gets of the microphone. Muted, the modem
+gets the input that is not in use, which is silent.
+
+"Bluetooth Jack" always reads as unplugged. Desktops leave out what is
+unplugged, and they list the headset as a Bluetooth device already.
+
+"Modem Switch" becomes "Modem Call Switch": user space takes the old
+name together with the "Modem Playback" and "Modem Capture" controls for
+one, and muting then cut the whole call.
+---
+ .../boot/dts/exynos/exynos7870-gtaxllte.dts   |  12 +-
+ sound/soc/samsung/s1402x.c                    | 154 +++++++++++++++++-
+ 2 files changed, 155 insertions(+), 11 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+index 4e7e785..700f13f 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dts
+@@ -61,12 +61,18 @@
+ 	};
+ };
+ 
+-/* The modem's sound arrives at the mixer with the modem's own bit clock */
++/*
++ * The modem's sound and that of Bluetooth arrive at the mixer, each with its
++ * own bit clock
++ */
+ &audmixer {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2s_bt_bus>;
+ 	clocks = <&cmu_dispaud CLK_DOUT_DISPAUD_MIXER>,
+ 		 <&cmu_dispaud CLK_GOUT_DISPAUD_MIXER_AUD_SYSCLK>,
+-		 <&cmu_dispaud CLK_GOUT_DISPAUD_CON_CP2AUD_BCK>;
+-	clock-names = "audmixer_dout", "audmixer_aclk", "cp_bclk";
++		 <&cmu_dispaud CLK_GOUT_DISPAUD_CON_CP2AUD_BCK>,
++		 <&cmu_dispaud CLK_GOUT_DISPAUD_CON_AUD_I2S_BCLK_BT_IN>;
++	clock-names = "audmixer_dout", "audmixer_aclk", "cp_bclk", "bt_bclk";
+ };
+ 
+ /* The modem drives the PMIC through the same controller */
+diff --git a/sound/soc/samsung/s1402x.c b/sound/soc/samsung/s1402x.c
+index c30b20f..7813745 100644
+--- a/sound/soc/samsung/s1402x.c
++++ b/sound/soc/samsung/s1402x.c
+@@ -60,11 +60,13 @@
+ #define S1402X_0A_HQ_CTL		0x28
+ #define S1402X_0B_SLOT_L		0x2c
+ #define S1402X_0C_SLOT_R		0x30
++#define S1402X_0D_RMIX_CTL		0x34
+ #define S1402X_0E_TSLOT			0x38
+ #define S1402X_0F_DIG_EN		0x3c
+ #define S1402X_10_DMIX1			0x40
+ #define S1402X_11_DMIX2			0x44
+ #define S1402X_16_DOUTMX1		0x58
++#define S1402X_17_DOUTMX2		0x5c
+ #define S1402X_18_INAMP_CTL		0x60
+ #define S1402X_19_OUTAP1_CTL		0x64
+ #define S1402X_1A_OUTCP1_CTL		0x68
+@@ -104,6 +106,7 @@
+ #define PCM_DF_SHORT_FRAME		4
+ 
+ /* S1402X_0A_HQ_CTL */
++#define HQ_CTL_CH3_REC			BIT(3)
+ #define HQ_CTL_MCKO_EN			BIT(2)
+ #define HQ_CTL_HQ_EN			BIT(0)
+ 
+@@ -114,8 +117,13 @@
+ 
+ /* S1402X_0F_DIG_EN */
+ #define DIG_EN_MIX_EN			BIT(3)
++#define DIG_EN_SRC3_EN			BIT(2)
+ #define DIG_EN_SRC2_EN			BIT(1)
+ 
++/* S1402X_0D_RMIX_CTL: what the CPU records of the modem and Bluetooth */
++#define RMIX_CTL_RMIX2_EN		BIT(7)
++#define RMIX_CTL_RMIX1_EN		BIT(3)
++
+ /* S1402X_10_DMIX1 */
+ #define DMIX1_MIX_EN2			BIT(7)
+ #define DMIX1_MIX_LVL2_SHIFT		4
+@@ -127,9 +135,15 @@
+ /* S1402X_16_DOUTMX1: what the AP port transmits to the CPU */
+ #define DOUTMX1_SEL_DMIX_OUT		0
+ #define DOUTMX1_SEL_AIF4IN		1
++#define DOUTMX1_SEL_RMIX_OUT		2
++#define DOUTMX1_SEL_MASK		0x7
+ /* and what the CP port transmits to the modem */
+ #define DOUTMX1_CP_MASK			(0x3 << 3)
+ #define DOUTMX1_CP_AIF4IN		(1 << 3)
++#define DOUTMX1_CP_AIF3IN		(2 << 3)
++
++/* S1402X_17_DOUTMX2: what the BT port transmits to the Bluetooth chip */
++#define DOUTMX2_SEL_DMIX_OUT		0
+ 
+ /* S1402X_18_INAMP_CTL (return path codec -> mixer, 64fs 24bit) */
+ #define INAMP_CTL_LRCLK_POL_SHIFT	7
+@@ -157,9 +171,13 @@ struct s1402x_priv {
+ 	struct clk *clk_dout;
+ 	struct clk *clk_aclk;
+ 	struct clk *clk_cp;		/* bit clock from the modem, optional */
+-	struct mutex call_lock;		/* the call state below */
++	struct clk *clk_bt;		/* bit clock from Bluetooth, optional */
++	struct mutex bt_lock;		/* switching Bluetooth */
++	struct mutex call_lock;		/* the state below */
++	bool bt;
+ 	bool call;
+ 	bool call_audible;
++	bool call_mic;
+ 	unsigned int call_volume;	/* 0 to 7 */
+ };
+ 
+@@ -186,14 +204,30 @@ static void s1402x_reset_sys(struct s1402x_priv *priv)
+ static void s1402x_apply_call(struct s1402x_priv *priv)
+ {
+ 	unsigned int dmix = (7 - priv->call_volume) << DMIX1_MIX_LVL2_SHIFT;
++	unsigned int dout = 0, rmix = 0;
++	/* Muted, the modem gets the input that is not in use: silence */
++	bool cp_bt = priv->bt == priv->call_mic;
+ 
+ 	if (priv->call && priv->call_audible)
+ 		dmix |= DMIX1_MIX_EN2;
+ 
+-	regmap_update_bits(priv->regmap, S1402X_0F_DIG_EN, DIG_EN_SRC2_EN,
+-			   priv->call ? DIG_EN_SRC2_EN : 0);
+-	regmap_update_bits(priv->regmap, S1402X_16_DOUTMX1, DOUTMX1_CP_MASK,
+-			   priv->call ? DOUTMX1_CP_AIF4IN : 0);
++	if (priv->call)
++		dout = cp_bt ? DOUTMX1_CP_AIF3IN : DOUTMX1_CP_AIF4IN;
++	if (priv->bt)
++		rmix = RMIX_CTL_RMIX2_EN | (priv->call ? RMIX_CTL_RMIX1_EN : 0);
++	dout |= priv->bt ? DOUTMX1_SEL_RMIX_OUT : DOUTMX1_SEL_AIF4IN;
++
++	regmap_update_bits(priv->regmap, S1402X_0F_DIG_EN,
++			   DIG_EN_SRC2_EN | DIG_EN_SRC3_EN,
++			   (priv->call ? DIG_EN_SRC2_EN : 0) |
++			   (priv->bt ? DIG_EN_SRC3_EN : 0));
++	regmap_update_bits(priv->regmap, S1402X_0D_RMIX_CTL,
++			   RMIX_CTL_RMIX2_EN | RMIX_CTL_RMIX1_EN, rmix);
++	regmap_update_bits(priv->regmap, S1402X_0A_HQ_CTL, HQ_CTL_CH3_REC,
++			   priv->bt ? HQ_CTL_CH3_REC : 0);
++	regmap_write(priv->regmap, S1402X_17_DOUTMX2, DOUTMX2_SEL_DMIX_OUT);
++	regmap_update_bits(priv->regmap, S1402X_16_DOUTMX1,
++			   DOUTMX1_CP_MASK | DOUTMX1_SEL_MASK, dout);
+ 	regmap_update_bits(priv->regmap, S1402X_10_DMIX1, DMIX1_MIX_EN2 |
+ 			   (DMIX1_MIX_LVL2_MASK << DMIX1_MIX_LVL2_SHIFT), dmix);
+ }
+@@ -260,7 +294,7 @@ static void s1402x_init(struct s1402x_priv *priv)
+ 	 */
+ 	regmap_write(priv->regmap, S1402X_16_DOUTMX1, DOUTMX1_SEL_AIF4IN);
+ 
+-	if (priv->clk_cp) {
++	if (priv->clk_cp || priv->clk_bt) {
+ 		guard(mutex)(&priv->call_lock);
+ 		s1402x_apply_call(priv);
+ 	}
+@@ -411,7 +445,7 @@ static const struct snd_soc_dapm_route s1402x_dapm_routes[] = {
+ 	{ "AP0 Capture", NULL, "DMIX" },
+ };
+ 
+-enum { S1402X_CALL, S1402X_CALL_AUDIBLE, S1402X_CALL_VOLUME };
++enum { S1402X_CALL, S1402X_CALL_AUDIBLE, S1402X_CALL_MIC, S1402X_CALL_VOLUME };
+ 
+ /* 0, -2.87, -6.02, -9.28, -12.04, -14.54, -18.06, -20.56 dB, inverted */
+ static const DECLARE_TLV_DB_RANGE(s1402x_mix_tlv,
+@@ -450,6 +484,9 @@ static int s1402x_call_get(struct snd_kcontrol *kcontrol,
+ 	case S1402X_CALL_AUDIBLE:
+ 		*v = priv->call_audible;
+ 		break;
++	case S1402X_CALL_MIC:
++		*v = priv->call_mic;
++		break;
+ 	default:
+ 		*v = priv->call_volume;
+ 	}
+@@ -491,6 +528,10 @@ static int s1402x_call_put(struct snd_kcontrol *kcontrol,
+ 		ret = priv->call_audible != v;
+ 		priv->call_audible = v;
+ 		break;
++	case S1402X_CALL_MIC:
++		ret = priv->call_mic != v;
++		priv->call_mic = v;
++		break;
+ 	default:
+ 		ret = priv->call_volume != v;
+ 		priv->call_volume = v;
+@@ -515,10 +556,90 @@ static int s1402x_call_put(struct snd_kcontrol *kcontrol,
+ 	.put = s1402x_call_put, .tlv.p = xtlv, .private_value = what, \
+ }
+ 
++static int s1402x_bt_get(struct snd_kcontrol *kcontrol,
++			 struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct s1402x_priv *priv = snd_soc_component_get_drvdata(component);
++
++	guard(mutex)(&priv->call_lock);
++	value->value.integer.value[0] = priv->bt;
++
++	return 0;
++}
++
++/*
++ * Bluetooth takes the place of the codec: it plays the mix, and is what the
++ * CPU and, in a call, the modem record.  It brings its own clock, so the
++ * block stays powered here instead of by a stream.
++ */
++static int s1402x_bt_put(struct snd_kcontrol *kcontrol,
++			 struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct s1402x_priv *priv = snd_soc_component_get_drvdata(component);
++	bool on = value->value.integer.value[0];
++	int ret;
++
++	guard(mutex)(&priv->bt_lock);
++
++	if (on == priv->bt)
++		return 0;
++
++	if (on) {
++		ret = pm_runtime_resume_and_get(priv->dev);
++		if (ret)
++			return ret;
++		ret = clk_prepare_enable(priv->clk_bt);
++		if (ret) {
++			pm_runtime_put(priv->dev);
++			return ret;
++		}
++	}
++
++	scoped_guard(mutex, &priv->call_lock) {
++		priv->bt = on;
++		s1402x_apply_call(priv);
++	}
++	s1402x_reset_data(priv);
++
++	if (!on) {
++		clk_disable_unprepare(priv->clk_bt);
++		pm_runtime_put(priv->dev);
++	}
++
++	return 1;
++}
++
++/*
++ * Never plugged in: desktops leave out what is unplugged, and the headset is
++ * listed as a Bluetooth device already.
++ */
++static int s1402x_bt_jack_get(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *value)
++{
++	value->value.integer.value[0] = 0;
++
++	return 0;
++}
++
++static const struct snd_kcontrol_new s1402x_bt_controls[] = {
++	SOC_SINGLE_BOOL_EXT("Bluetooth Switch", 0, s1402x_bt_get,
++			    s1402x_bt_put),
++	{
++		.iface	= SNDRV_CTL_ELEM_IFACE_CARD,
++		.name	= "Bluetooth Jack",
++		.access	= SNDRV_CTL_ELEM_ACCESS_READ,
++		.info	= snd_ctl_boolean_mono_info,
++		.get	= s1402x_bt_jack_get,
++	},
++};
++
+ static const struct snd_kcontrol_new s1402x_call_controls[] = {
+-	S1402X_CALL_CONTROL("Modem Switch", S1402X_CALL, 0, NULL),
++	S1402X_CALL_CONTROL("Modem Call Switch", S1402X_CALL, 0, NULL),
+ 	S1402X_CALL_CONTROL("Modem Playback Switch", S1402X_CALL_AUDIBLE, 0,
+ 			    NULL),
++	S1402X_CALL_CONTROL("Modem Capture Switch", S1402X_CALL_MIC, 0, NULL),
+ 	S1402X_CALL_CONTROL("Modem Playback Volume", S1402X_CALL_VOLUME,
+ 			    SNDRV_CTL_ELEM_ACCESS_TLV_READ, s1402x_mix_tlv),
+ };
+@@ -526,6 +647,15 @@ static const struct snd_kcontrol_new s1402x_call_controls[] = {
+ static int s1402x_component_probe(struct snd_soc_component *component)
+ {
+ 	struct s1402x_priv *priv = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	if (priv->clk_bt) {
++		ret = snd_soc_add_component_controls(component,
++					s1402x_bt_controls,
++					ARRAY_SIZE(s1402x_bt_controls));
++		if (ret)
++			return ret;
++	}
+ 
+ 	if (!priv->clk_cp)
+ 		return 0;
+@@ -584,8 +714,14 @@ static int s1402x_probe(struct platform_device *pdev)
+ 	if (IS_ERR(priv->clk_cp))
+ 		return PTR_ERR(priv->clk_cp);
+ 
++	priv->clk_bt = devm_clk_get_optional(dev, "bt_bclk");
++	if (IS_ERR(priv->clk_bt))
++		return PTR_ERR(priv->clk_bt);
++
++	mutex_init(&priv->bt_lock);
+ 	mutex_init(&priv->call_lock);
+ 	priv->call_audible = true;
++	priv->call_mic = true;
+ 	priv->call_volume = 7;
+ 
+ 	ret = clk_prepare_enable(priv->clk_aclk);
+@@ -635,6 +771,8 @@ static void s1402x_remove(struct platform_device *pdev)
+ {
+ 	struct s1402x_priv *priv = platform_get_drvdata(pdev);
+ 
++	if (priv->bt)
++		clk_disable_unprepare(priv->clk_bt);
+ 	if (priv->call)
+ 		clk_disable_unprepare(priv->clk_cp);
+ 	clk_disable_unprepare(priv->clk_dout);
+-- 
+2.47.3
+

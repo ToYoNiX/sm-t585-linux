@@ -1,0 +1,8 @@
+[Unit]
+Description=Mute and speaker buttons of phone calls
+After=pipewire-pulse.service
+
+[Service]
+Type=dbus
+BusName=org.mobian_project.CallAudio
+ExecStart=/usr/libexec/t585-callaudio

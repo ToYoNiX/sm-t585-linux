@@ -34,7 +34,7 @@ else
 fi
 if [ -f /debs/modem/Packages ]; then
     packages+=,t585-modem,mobile-broadband-provider-info
-    [ "$VARIANT" = console ] || packages+=,t585-call-sound
+    [ "$VARIANT" = console ] || packages+=,t585-callaudio
     patched+=(modem)
     repos+=("deb [trusted=yes] copy:/debs/modem ./")
 fi

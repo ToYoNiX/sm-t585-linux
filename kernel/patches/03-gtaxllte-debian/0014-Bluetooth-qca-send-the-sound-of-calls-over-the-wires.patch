@@ -1,0 +1,109 @@
+From 80816ab53b936d8d8f732719655940d389dd6f9e Mon Sep 17 00:00:00 2001
+From: ToYoNiX <toyonix.assemmohamed.2005@gmail.com>
+Date: Wed, 30 Dec 2026 02:06:55 +0200
+Subject: [PATCH 14/14] Bluetooth: qca: send the sound of calls over the wires
+ on the Galaxy Tab A
+
+The QCA9377 can put the sound of a headset's voice link on its PCM pins
+instead of sending it through the host. Announce that, so that user
+space can ask for it.
+
+linux-firmware's settings for the pins do not fit the mixer at the other
+end: short frame syncs with 256 clocks per frame. Samsung's firmware for
+this tablet sets I2S with 32 clocks per frame. Put that in the place of
+the PCM settings (tag 44) when they are loaded on the SM-T585.
+---
+ drivers/bluetooth/btqca.c   | 23 +++++++++++++++++++++++
+ drivers/bluetooth/btqca.h   |  1 +
+ drivers/bluetooth/hci_qca.c |  8 +++++++-
+ 3 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/bluetooth/btqca.c b/drivers/bluetooth/btqca.c
+index 60735b7..19ebb37 100644
+--- a/drivers/bluetooth/btqca.c
++++ b/drivers/bluetooth/btqca.c
+@@ -6,6 +6,7 @@
+  */
+ #include <linux/module.h>
+ #include <linux/firmware.h>
++#include <linux/of.h>
+ #include <linux/vmalloc.h>
+ 
+ #include <net/bluetooth/bluetooth.h>
+@@ -288,6 +289,19 @@ static bool qca_get_alt_nvm_file(char *filename, size_t max_size)
+ 	return false;
+ }
+ 
++/*
++ * The sound of calls on the wires of the Galaxy Tab A 10.1 (2016): I2S with 32
++ * clocks per frame, for calls at 8 and at 16 kHz.  linux-firmware's settings
++ * send short frame syncs with 256 clocks per frame, which the mixer at the
++ * other end does not understand.
++ */
++static const u8 qca_gtaxl_pcm[] = {
++	0x6f, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x1f, 0x48, 0x02,
++	0x0a, 0x03, 0x0a, 0x0a, 0x03, 0x0a, 0x28, 0xa0, 0x62, 0x03, 0x64,
++	0x01, 0x01, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x1f,
++	0x48, 0x0a, 0x03, 0x0a, 0x0a, 0x03, 0x0a, 0x03,
++};
++
+ static int qca_tlv_check_data(struct hci_dev *hdev,
+ 			       struct qca_fw_config *config,
+ 			       u8 *fw_data, size_t fw_size,
+@@ -444,6 +458,15 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
+ 				tlv_nvm->data[0] |= 0x01;
+ 
+ 				break;
++
++			case EDL_TAG_ID_PCM:
++				if (soc_type == QCA_ROME &&
++				    tag_len == sizeof(qca_gtaxl_pcm) &&
++				    of_machine_is_compatible("samsung,gtaxllte"))
++					memcpy(tlv_nvm->data, qca_gtaxl_pcm,
++					       sizeof(qca_gtaxl_pcm));
++
++				break;
+ 			}
+ 
+ 			idx += sizeof(struct tlv_type_nvm) + tag_len;
+diff --git a/drivers/bluetooth/btqca.h b/drivers/bluetooth/btqca.h
+index 8f3c1b1..83a6467 100644
+--- a/drivers/bluetooth/btqca.h
++++ b/drivers/bluetooth/btqca.h
+@@ -32,6 +32,7 @@
+ #define EDL_TAG_ID_BD_ADDR		2
+ #define EDL_TAG_ID_HCI			17
+ #define EDL_TAG_ID_DEEP_SLEEP		27
++#define EDL_TAG_ID_PCM			44
+ 
+ #define QCA_WCN3990_POWERON_PULSE	0xFC
+ #define QCA_WCN3990_POWEROFF_PULSE	0xC0
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index 32b3eec..5931cd8 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -2163,6 +2163,12 @@ static const struct qca_device_data qca_soc_data_qca6390 __maybe_unused = {
+ 	.num_vregs = 0,
+ };
+ 
++static const struct qca_device_data qca_soc_data_qca9377 __maybe_unused = {
++	.soc_type = QCA_ROME,
++	.num_vregs = 0,
++	.capabilities = QCA_CAP_VALID_LE_STATES | QCA_CAP_HFP_HW_OFFLOAD,
++};
++
+ static const struct qca_device_data qca_soc_data_wcn3950 __maybe_unused = {
+ 	.soc_type = QCA_WCN3950,
+ 	.vregs = (struct qca_vreg []) {
+@@ -2829,7 +2835,7 @@ static const struct of_device_id qca_bluetooth_of_match[] = {
+ 	{ .compatible = "qcom,qca2066-bt", .data = &qca_soc_data_qca2066},
+ 	{ .compatible = "qcom,qca6174-bt" },
+ 	{ .compatible = "qcom,qca6390-bt", .data = &qca_soc_data_qca6390},
+-	{ .compatible = "qcom,qca9377-bt" },
++	{ .compatible = "qcom,qca9377-bt", .data = &qca_soc_data_qca9377},
+ 	{ .compatible = "qcom,wcn3950-bt", .data = &qca_soc_data_wcn3950},
+ 	{ .compatible = "qcom,wcn3988-bt", .data = &qca_soc_data_wcn3988},
+ 	{ .compatible = "qcom,wcn3990-bt", .data = &qca_soc_data_wcn3990},
+-- 
+2.47.3
+

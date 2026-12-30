@@ -40,7 +40,9 @@ src=/repo/modem/src
 gcc "${cflags[@]}" -I. $src/t585-mm.c $src/sms.c interfaces.c -o t585-mm $glib
 gcc "${cflags[@]}" $src/test-sms.c $src/sms.c -o test-sms $glib
 ./test-sms | grep -c '^ok'
-gcc "${cflags[@]}" $src/t585-call-sound.c -o t585-call-sound $glib $(pkg-config --cflags --libs libpulse libpulse-mainloop-glib alsa)
+gcc "${cflags[@]}" $src/test-callaudio.c $src/callaudio.c -o test-callaudio $glib
+./test-callaudio | grep -c '^ok'
+gcc "${cflags[@]}" $src/t585-callaudio.c $src/callaudio.c -o t585-callaudio $glib $(pkg-config --cflags --libs libpulse libpulse-mainloop-glib)
 
 g=(-DENAGLO -DENAGAL -DENACMP -DENAQZS -ffunction-sections -fdata-sections -Ignss/src -IRTKLIB/src)
 mkdir b-gnss
@@ -67,7 +69,6 @@ install -d "$p/usr/lib/systemd/system/sockets.target.wants"
 ln -s ../t585-gps.socket "$p/usr/lib/systemd/system/sockets.target.wants/t585-gps.socket"
 install -D -m 644 $f/63-modem.rules "$p/usr/lib/udev/rules.d/63-t585-modem.rules"
 install -D -m 644 $f/t585.conf "$p/etc/geoclue/conf.d/t585.conf"
-install -D -m 644 $f/t585-modem.conf "$p/usr/share/dbus-1/system.d/t585-modem.conf"
 doc=$p/usr/share/doc/t585-modem
 install -D -m 644 /repo/modem/copyright "$doc/copyright"
 install -m 644 gnss/LICENSE "$doc/LICENSE.open-exynos-gnss"
@@ -93,26 +94,29 @@ Description: LTE modem and GPS of the Samsung Galaxy Tab A 10.1 LTE (SM-T585)
 END
 
 # a package of its own: the console image needs no sound libraries
-s=$w/call-sound
-install -D -m 755 t585-call-sound "$s/usr/libexec/t585-call-sound"
-strip "$s/usr/libexec/t585-call-sound"
-install -D -m 644 $f/t585-call-sound.service "$s/usr/lib/systemd/user/t585-call-sound.service"
-install -d "$s/usr/lib/systemd/user/default.target.wants" "$s/DEBIAN"
-ln -s ../t585-call-sound.service "$s/usr/lib/systemd/user/default.target.wants/t585-call-sound.service"
-install -D -m 644 /repo/modem/copyright "$s/usr/share/doc/t585-call-sound/copyright"
-depends=$(dpkg-shlibdeps -O "$s/usr/libexec/t585-call-sound" | sed 's/^shlibs:Depends=//')
+s=$w/callaudio
+install -D -m 755 t585-callaudio "$s/usr/libexec/t585-callaudio"
+strip "$s/usr/libexec/t585-callaudio"
+install -D -m 644 $f/t585-callaudio.service "$s/usr/lib/systemd/user/t585-callaudio.service"
+install -D -m 644 $f/org.mobian_project.CallAudio.service "$s/usr/share/dbus-1/services/org.mobian_project.CallAudio.service"
+install -D -m 644 /repo/modem/copyright "$s/usr/share/doc/t585-callaudio/copyright"
+mkdir "$s/DEBIAN"
+depends=$(dpkg-shlibdeps -O "$s/usr/libexec/t585-callaudio" | sed 's/^shlibs:Depends=//')
 cat > "$s/DEBIAN/control" <<END
-Package: t585-call-sound
+Package: t585-callaudio
 Version: $version
 Architecture: $arch
 Section: sound
 Priority: optional
 Maintainer: ToYoNiX
 Installed-Size: $(du -sk --apparent-size "$s" | cut -f1)
-Depends: $depends, t585-modem (= $version), pipewire-pulse
-Description: Sound of phone calls on the Samsung Galaxy Tab A 10.1 LTE (SM-T585)
- Connects the modem to the sound card during a call, on the output that is
- chosen in the desktop.
+Depends: $depends, pipewire-pulse
+Provides: callaudiod
+Conflicts: callaudiod, t585-call-sound
+Replaces: callaudiod, t585-call-sound
+Description: Call buttons on the Samsung Galaxy Tab A 10.1 LTE (SM-T585)
+ Does what the mute and speaker buttons of the Calls app ask for, in place of
+ callaudiod.
 END
 systemd-analyze verify --man=no "$p"/usr/lib/systemd/system/*.service 2>&1 | grep -v 'is not executable' || true
 for d in "$p" "$s"; do
