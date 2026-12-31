@@ -77,6 +77,9 @@ Go on with [Write the boot image](#write-the-boot-image).
 
 ### B. LVM
 
+If the tablet already has an LVM install, wipe System and Data in TWRP first. Otherwise the partitions
+cannot be joined again.
+
 1. Copy the `lvm` program from the release to the tablet's memory and prepare TWRP for it:
 
    ```sh
