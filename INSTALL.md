@@ -38,29 +38,78 @@ Home + Power + Volume Up with the tablet switched off starts TWRP from then on.
 
 ## Debian
 
+There are two ways to install. The files are the same, only the place of the root filesystem differs:
+
+| | Uses | Space on a 32 GB tablet |
+|---|---|---|
+| **A. Normal** | `USERDATA` | 25.3 GiB |
+| **B. LVM** | `USERDATA` and Android's `SYSTEM`, joined into one volume | 28.6 GiB |
+
+Take A if you are not sure. B gives 3.3 GiB more, but TWRP cannot open the system without the `lvm` program,
+and damage to either partition loses all of it. Neither changes the partition table, so Android can be
+installed again. Changing from one to the other means installing again.
+
+### Prepare
+
 1. Back up the tablet first, above all the `EFS` partition. It holds the IMEI and cannot be recreated.
 2. Start TWRP and connect USB. Check that the partitions are the expected ones:
 
    ```sh
-   adb shell 'ls -l /dev/block/platform/13540000.dwmmc0/by-name' | grep -E 'BOOT|USERDATA'
+   adb shell 'ls -l /dev/block/platform/13540000.dwmmc0/by-name' | grep -E 'BOOT|SYSTEM|USERDATA'
    ```
 
-   `BOOT` must be `mmcblk0p9` and `USERDATA` must be `mmcblk0p23`. Stop if they are not.
-3. Copy the images to the tablet's memory:
+   `BOOT` must be `mmcblk0p9`, `SYSTEM` must be `mmcblk0p19` and `USERDATA` must be `mmcblk0p23`. Stop if
+   they are not.
+
+
+The commands below use the GNOME image. For the others, change the name.
+
+### A. Normal
+
+**This erases everything in `USERDATA`:**
+
+```sh
+adb shell 'umount /sdcard; umount /data; grep mmcblk0p23 /proc/mounts'   # must print no mount
+zstd -dc rootfs-gnome.img.zst | gzip -1 | adb exec-in 'gzip -dc | dd of=/dev/block/mmcblk0p23 bs=1048576; sync'
+```
+
+Go on with [Write the boot image](#write-the-boot-image).
+
+### B. LVM
+
+1. Copy the `lvm` program from the release to the tablet's memory and prepare TWRP for it:
 
    ```sh
-   zstd -dc rootfs-console.img.zst | gzip -1 > rootfs.img.gz
-   adb push boot.img rootfs.img.gz /tmp/
+   adb push lvm /tmp/lvm
+   adb shell 'chmod 755 /tmp/lvm; mkdir -p /run/lock/lvm /run/lvm /etc/lvm /dev/mapper; ln -s /dev/device-mapper /dev/mapper/control'
    ```
 
-4. Write them. **This erases everything in `USERDATA`:**
+2. Join the partitions. **This erases everything in `SYSTEM` and `USERDATA`:**
 
    ```sh
-   adb shell 'umount /sdcard; umount /data; grep mmcblk0p23 /proc/mounts'   # must print no mount
-   adb shell 'gzip -dc /tmp/rootfs.img.gz | dd of=/dev/block/mmcblk0p23 bs=1048576'
-   adb shell 'dd if=/tmp/boot.img of=/dev/block/mmcblk0p9 bs=1048576; sync'
-   adb reboot
+   adb shell 'umount /system; umount /sdcard; umount /data; grep -E "mmcblk0p(19|23) " /proc/mounts'   # must print no mount
+   adb shell '/tmp/lvm pvcreate -y /dev/block/mmcblk0p19 /dev/block/mmcblk0p23'
+   adb shell '/tmp/lvm vgcreate t585 /dev/block/mmcblk0p23 /dev/block/mmcblk0p19'
+   adb shell '/tmp/lvm lvcreate -y -l 100%FREE -n root --config "activation { udev_sync=0 udev_rules=0 }" t585'
    ```
+
+   The names must be `t585` and `root`: the boot image looks for them. Messages about a leaked file
+   descriptor are harmless.
+3. Write the image to the new volume:
+
+   ```sh
+   zstd -dc rootfs-gnome.img.zst | gzip -1 | adb exec-in 'gzip -dc | dd of=/dev/mapper/t585-root bs=1048576; sync'
+   ```
+
+To go back to A or to Android later, wipe System and Data in TWRP first.
+
+### Write the boot image
+
+```sh
+adb push boot.img /tmp/
+adb shell 'dd if=/tmp/boot.img of=/dev/block/mmcblk0p9 bs=1048576; sync'
+adb reboot
+```
 
 The root filesystem grows to the full size on the first boot. Log in as `debian` with the password
 `debian`.

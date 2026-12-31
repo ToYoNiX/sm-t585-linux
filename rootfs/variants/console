@@ -1,4 +1,4 @@
 systemd-sysv systemd-timesyncd systemd-resolved systemd-zram-generator dbus dbus-user-session libpam-systemd udev kmod
 network-manager wpasupplicant wireless-regdb dnsmasq-base iproute2 iputils-ping openssh-server ca-certificates curl
 firmware-atheros bluez alsa-utils
-sudo bash-completion nano less locales locales-all tzdata e2fsprogs htop usbutils
+sudo bash-completion nano less locales locales-all tzdata e2fsprogs lvm2 htop usbutils

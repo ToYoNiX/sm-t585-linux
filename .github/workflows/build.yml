@@ -30,12 +30,23 @@ jobs:
           restore-keys: ccache-
       - run: nix develop -c kernel/fetch.sh "$RUNNER_TEMP/linux"
       - run: nix develop -c kernel/build.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel"
-      - run: nix develop -c boot/build.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel" out/boot.img
+      - uses: actions/cache@v6
+        id: lvm
+        with:
+          path: out/lvm*
+          key: lvm-${{ hashFiles('flake.nix', 'flake.lock') }}
+      - if: steps.lvm.outputs.cache-hit != 'true'
+        run: |
+          install -D -m 755 "$(nix build --no-link --print-out-paths .#lvm)/bin/lvm" out/lvm
+          install -m 644 "$(nix build --no-link --print-out-paths .#lvm-sources)" "out/lvm2_$(nix eval --raw .#lvm.version).sources.tar.xz"
+      - run: LVM=$PWD/out/lvm nix develop -c boot/build.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/kernel" out/boot.img
       - run: tar -C "$RUNNER_TEMP/kernel" -cf out/modroot.tar modroot
       - uses: actions/upload-artifact@v7
         with:
           name: boot
-          path: out/boot.img
+          path: |
+            out/boot.img
+            out/lvm*
           compression-level: 0
       - uses: actions/upload-artifact@v7
         with:

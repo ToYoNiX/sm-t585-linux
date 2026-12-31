@@ -12,8 +12,12 @@ boot/build.sh linux out/kernel out/boot.img
   kernel 42 MiB of memory; `kernel/build.sh` checks that it fits.
 - **`cmdline.txt`:** the kernel's command line.
 - **`../initramfs/init`:** looks for the filesystem labelled `t585-root`, on a microSD card first, then in
-  the internal storage, and starts it. If there is none, it opens a rescue shell on the USB cable: a serial
+  the LVM volume `t585/root`, then in the internal storage, and starts it. If there is none, it opens a rescue shell on the USB cable: a serial
   port called "SM-T585 rescue shell".
+
+- **`lvm`:** the program that opens the LVM volume, also used in TWRP to [install to one](../INSTALL.md#b-lvm).
+  `nix build .#lvm` builds it, as one static file, from
+  [LVM2](https://sourceware.org/lvm2/) with two small patches of nixpkgs. Its source is in every release.
 
 ## Credits
 

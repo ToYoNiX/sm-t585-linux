@@ -7,7 +7,23 @@
     let
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
       llvm = pkgs.llvmPackages;
+      # The lvm program alone, static, for the initramfs and for TWRP. The static lvm2 of nixpkgs has only its library.
+      lvm = pkgs.pkgsCross.aarch64-multiplatform-musl.pkgsStatic.lvm2.overrideAttrs {
+        outputs = [ "out" ];
+        buildPhase = "make -j$NIX_BUILD_CORES tools";
+        installPhase = "install -D -m 755 tools/lvm.static $out/bin/lvm";
+        postInstall = "";
+      };
     in {
+      packages.x86_64-linux = {
+        inherit lvm;
+        lvm-sources = pkgs.runCommand "lvm2_${lvm.version}.sources.tar.xz" { } ''
+          mkdir lvm2
+          cp ${lvm.src} lvm2/LVM2.${lvm.version}.tgz
+          for p in ${pkgs.lib.concatMapStringsSep " " (p: "${p}") lvm.patches}; do cp $p lvm2/$(stripHash $p); done
+          tar --sort=name --owner=0 --group=0 --mtime=@1 -cJf $out lvm2
+        '';
+      };
       devShells.x86_64-linux.default = pkgs.mkShell {
         packages = with pkgs; [
           llvm.clang-unwrapped llvm.lld llvm.llvm

@@ -6,10 +6,12 @@ src=$(realpath "${1:?kernel tree}")
 kout=$(realpath "${2:?kernel output dir}")
 img=$(realpath -m "${3:?output image}")
 busybox=${BUSYBOX:?static aarch64 busybox, set by the nix shell}
+lvm=${LVM:-$(nix build --no-link --print-out-paths "$repo#lvm")/bin/lvm}
 
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/root/bin"
 install -m 755 "$busybox" "$t/root/bin/busybox"
+install -m 755 "$lvm" "$t/root/bin/lvm"
 install -m 755 "$repo/initramfs/init" "$t/root/init"
 (cd "$t/root" && find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc -R 0:0 --quiet | zstd -19 -q > "$t/ramdisk")
 

@@ -1,11 +1,28 @@
 #!/bin/busybox sh
-# Finds the ext4 filesystem labelled t585-root (microSD before eMMC) and starts it.
-/bin/busybox mkdir -p /proc /sys /dev /root /bin
+# Finds the ext4 filesystem labelled t585-root and starts it: microSD, then the LVM volume t585/root, then eMMC.
+/bin/busybox mkdir -p /proc /sys /dev /root /bin /run/lock/lvm /etc/lvm
 /bin/busybox --install -s /bin
 export PATH=/bin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs dev /dev
+
+has_root() { blkid "$1" 2>/dev/null | grep -q 'LABEL="t585-root"'; }
+
+# Without a complete volume group t585 this does nothing, and the partitions are searched as usual.
+start_lvm() {
+    [ -e /dev/mapper/t585-root ] || timeout 10 lvm vgchange -ay --sysinit --devicesfile "" \
+        --config 'activation { udev_sync=0 udev_rules=0 monitoring=0 }' t585 >/dev/null 2>&1
+}
+
+# Tells udev that these volumes were started properly. Without it, udev hides them and their labels.
+tell_udev() {
+    mount -t tmpfs -o mode=755,nosuid,nodev,size=20% tmpfs /root/run
+    mkdir -p /root/run/udev/data
+    for p in /sys/class/block/dm-*; do
+        echo E:DM_UDEV_PRIMARY_SOURCE_FLAG=1 > "/root/run/udev/data/b$(cat "$p/dev")"
+    done
+}
 
 find_root() {
     emmc=
@@ -13,7 +30,7 @@ find_root() {
         d=${p##*/}
         [ -e "/dev/$d" ] || continue
         case $d in *boot*|*rpmb*) continue ;; esac
-        blkid "/dev/$d" 2>/dev/null | grep -q 'LABEL="t585-root"' || continue
+        has_root "/dev/$d" || continue
         disk=$d
         [ -e "$p/partition" ] && disk=$(basename "$(dirname "$(readlink -f "$p")")")
         if [ "$(cat "/sys/class/block/$disk/device/type")" = SD ]; then
@@ -21,6 +38,7 @@ find_root() {
         fi
         emmc=/dev/$d
     done
+    has_root /dev/mapper/t585-root && emmc=/dev/mapper/t585-root
     [ -n "$emmc" ] && echo "$emmc"
 }
 
@@ -38,6 +56,7 @@ usb_shell() {
 
 i=0
 while [ $i -lt 20 ]; do
+    start_lvm
     root=$(find_root)
     # give a slower microSD the chance to appear before taking the eMMC
     [ -n "$root" ] && [ $i -ge 3 ] && break
@@ -47,6 +66,7 @@ done
 
 if [ -n "$root" ] && mount -t ext4 -o rw,noatime "$root" /root; then
     if [ -x /root/sbin/init ]; then
+        case $root in /dev/mapper/*) tell_udev ;; esac
         umount /proc
         mount --move /sys /root/sys
         mount --move /dev /root/dev
