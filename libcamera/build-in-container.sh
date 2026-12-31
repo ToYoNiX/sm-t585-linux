@@ -24,7 +24,7 @@ source_package() {
 }
 # build <-b or -B>: all packages, or only the arch-dependent ones
 build() {
-    apt-get -qq build-dep -y --no-install-recommends --arch-only ./
+    apt-get -qq build-dep -y --arch-only ./
     dpkg-buildpackage "$1" -uc -us
 }
 
@@ -45,7 +45,7 @@ apt-get -qq update
 cd /build/libcamera
 build -B
 cd /build
-apt-get -qq install -y --no-install-recommends ./libcamera*.deb
+apt-get -qq install -y ./libcamera*.deb
 cd /build/pipewire
 build -b
 cd /build

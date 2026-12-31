@@ -24,10 +24,10 @@ done
 dch -v "$version-$debian+$rebuild" -D trixie "Midgard compiler fixes and a limit for the buffer cache."
 [ "${PATCH_ONLY:-0}" = 0 ] || exit 0
 apt-get -qq update
-apt-get -qq build-dep -y --no-install-recommends ./
+apt-get -qq build-dep -y ./
 DEB_BUILD_OPTIONS="nocheck noautodbgsym parallel=$(nproc)" dpkg-buildpackage -b -uc -us
 cd ..
-rm -f ./*-dev_*.deb ./*-dbgsym_*.deb ./mesa-opencl-icd_*.deb ./mesa-teflon-delegate_*.deb ./mesa-drm-shim_*.deb
+rm -f ./*-dbgsym_*.deb
 cp ./*.deb /out/
 cd /out
 apt-ftparchive packages . > Packages

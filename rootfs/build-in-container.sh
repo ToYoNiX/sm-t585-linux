@@ -30,6 +30,7 @@ else
         [ -f "/debs/$p/Packages" ] || continue
         patched+=("$p")
         repos+=("deb [trusted=yes] copy:/debs/$p ./")
+        [ "$p" != mesa ] || packages+=,$(sed -n 's/^Package: //p' /debs/mesa/Packages | sort -u | paste -sd,)
     done
 fi
 if [ -f /debs/modem/Packages ]; then
@@ -38,10 +39,14 @@ if [ -f /debs/modem/Packages ]; then
     patched+=(modem)
     repos+=("deb [trusted=yes] copy:/debs/modem ./")
 fi
-base=/cache/base-$VARIANT-$( (echo "$packages" "${repos[@]}"; cat /debs/*/Packages 2>/dev/null || true) | sha256sum | cut -c1-16).tar
+# A normal Debian install has all of Debian's "important" and "standard" packages, so take those.
+# --variant=standard would take them from the Raspberry Pi repository too, and fail: our apt preferences
+# block everything there but FFmpeg. ^Debian$ also leaves out "Debian Backports", whose SSH conflicts.
+options=(--variant=minbase --include='?priority(important)?origin(^Debian$)' --include='?priority(standard)?origin(^Debian$)' --aptopt='APT::Install-Recommends "true"')
+base=/cache/base-$VARIANT-$( (echo "$packages" "${repos[@]}" "${options[@]}"; cat /debs/*/Packages 2>/dev/null || true) | sha256sum | cut -c1-16).tar
 mkdir -p "$root"
 if [ "${FRESH:-0}" = 1 ] || [ ! -f "$base" ]; then
-    mmdebstrap --mode=root --arch=arm64 --variant=minbase \
+    mmdebstrap --mode=root --arch=arm64 "${options[@]}" \
         --components=main,contrib,non-free-firmware --include="$packages" \
         --skip=download/empty,essential/unlink,cleanup/apt/cache \
         --setup-hook='[ "$VARIANT" = console ] || { mkdir -p "$1/etc/apt/preferences.d"; cp /repo/rootfs/overlay-desktop/etc/apt/preferences.d/* "$1/etc/apt/preferences.d/"; }' \
