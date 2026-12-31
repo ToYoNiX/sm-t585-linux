@@ -3,6 +3,7 @@
 set -euo pipefail
 . /repo/mesa/mesa.conf
 export DEBFULLNAME=sm-t585-linux DEBEMAIL=noreply@localhost
+export PATH=/usr/lib/ccache:$PATH CCACHE_DIR=/ccache CCACHE_MAXSIZE=2G
 mkdir /build && cd /build
 get() {
     curl -fsSL --retry 3 -O "http://deb.debian.org/debian/pool/main/m/mesa/$1" ||
@@ -31,5 +32,6 @@ rm -f ./*-dbgsym_*.deb
 cp ./*.deb /out/
 cd /out
 apt-ftparchive packages . > Packages
-chown -R "$OWNER" /out
+ccache -s
+chown -R "$OWNER" /out /ccache
 ls -l /out

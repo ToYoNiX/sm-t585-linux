@@ -3,6 +3,7 @@
 set -euo pipefail
 . /repo/libcamera/libcamera.conf
 export DEBFULLNAME=sm-t585-linux DEBEMAIL=noreply@localhost
+export PATH=/usr/lib/ccache:$PATH CCACHE_DIR=/ccache CCACHE_MAXSIZE=2G
 export DEB_BUILD_OPTIONS="nocheck noautodbgsym parallel=$(nproc)"
 
 # source <package> <version> <sha256 of the .dsc>: unpacks it in /build/<package>
@@ -53,5 +54,6 @@ rm -f ./*-dev_*.deb ./*-dbgsym_*.deb ./*-tests_*.deb ./*-doc_*.deb
 cp ./*.deb /out/
 cd /out
 apt-ftparchive packages . > Packages
-chown -R "$OWNER" /out
+ccache -s
+chown -R "$OWNER" /out /ccache
 ls -l /out

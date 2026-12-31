@@ -2,9 +2,11 @@ name: build
 
 on:
   pull_request:
+    paths-ignore: ["**.md", "LICENSE", "LICENSES/**"]
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore: ["**.md", "LICENSE", "LICENSES/**"]
   workflow_dispatch:
 
 permissions:
@@ -49,7 +51,13 @@ jobs:
         id: cache
         with:
           path: out/mesa
-          key: mesa-${{ hashFiles('mesa/**') }}
+          key: mesa-${{ hashFiles('mesa/**', '!mesa/**/*.md') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/sm-t585-linux/ccache-mesa
+          key: mesa-ccache-${{ hashFiles('mesa/**', '!mesa/**/*.md') }}
+          restore-keys: mesa-ccache-
       - if: steps.cache.outputs.cache-hit != 'true'
         run: mesa/build.sh out/mesa
       - uses: actions/upload-artifact@v7
@@ -66,7 +74,13 @@ jobs:
         id: cache
         with:
           path: out/libcamera
-          key: libcamera-${{ hashFiles('libcamera/**') }}
+          key: libcamera-${{ hashFiles('libcamera/**', '!libcamera/**/*.md') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/sm-t585-linux/ccache-libcamera
+          key: libcamera-ccache-${{ hashFiles('libcamera/**', '!libcamera/**/*.md') }}
+          restore-keys: libcamera-ccache-
       - if: steps.cache.outputs.cache-hit != 'true'
         run: libcamera/build.sh out/libcamera
       - uses: actions/upload-artifact@v7
@@ -83,7 +97,7 @@ jobs:
         id: cache
         with:
           path: out/modem
-          key: modem-${{ hashFiles('modem/**') }}
+          key: modem-${{ hashFiles('modem/**', '!modem/**/*.md') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: modem/build.sh out/modem
       - uses: actions/upload-artifact@v7
